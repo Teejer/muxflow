@@ -18,6 +18,31 @@
 Agent notifications on desk and phone, voice replies, screenshot paste over
 SSH, multi-host, ports, files, and Git.
 
+## What this fork adds
+
+This is a fork of [gal064/muxflow](https://github.com/gal064/muxflow) that tracks
+upstream and adds:
+
+- **AI assistant panel** (desktop): an AI tab in the right panel that talks to any
+  OpenAI-compatible endpoint configured in Settings → Assistant (base URL, model,
+  API key). Each tab keeps its own conversation, and you choose which sources the
+  assistant may see: Session, Files, Git, Ports and Automations.
+- **Workspace restore**: the desktop app reopens remembered workspaces when a host's
+  tmux server comes back without them, with a toggle in Settings. The host side
+  remembers its tmux sessions and recreates them after a death, with that switch
+  kept on the host (upstream [PR #95](https://github.com/gal064/muxflow/pull/95),
+  pending).
+- **GNOME Wayland launcher grouping**: the launcher's StartupWMClass matches the
+  window, so the running app groups with its launcher instead of appearing as an
+  unnamed window (upstream [PR #94](https://github.com/gal064/muxflow/pull/94),
+  pending).
+- **Fork-signed Android APK**: releases from this fork are signed with the fork's
+  release certificate, pinned in the tree. Such an APK cannot upgrade an officially
+  signed install in place; uninstall the official app first, which clears app data.
+
+Fork builds live in [this repository's releases](https://github.com/Teejer/muxflow/releases);
+the apps' in-app update checks still point at upstream.
+
 ## Features
 
 <table>
