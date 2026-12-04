@@ -362,7 +362,8 @@ pub struct ChatPane {
     /// Background tasks Stop was pressed for, until they leave the list or
     /// the wait for that runs out.
     pub(super) stopping_tasks: HashMap<String, Task<()>>,
-    /// The message whose Copy shows its check, until the check goes.
+    /// The Copy that shows its check, a message's or a code block's, until
+    /// the check goes.
     copied: Option<(String, Task<()>)>,
     /// The reply whose Fork the host has not answered yet, until it does or
     /// the wait for that runs out.
@@ -419,6 +420,9 @@ pub struct ChatPane {
     pub(super) uploading: Option<u64>,
     /// An upload batch runs: the next waits for it.
     pub(super) batch_running: bool,
+    /// Send was pressed while a file uploaded, in this draft: it goes once
+    /// the last is up. Any change to the draft takes it back.
+    pub(super) send_when_ready: Option<u64>,
     /// The window uploads were started in, which starts the next one.
     pub(super) upload_window: Option<AnyWindowHandle>,
     /// Files just uploaded, showing their check until the task ends.
@@ -592,6 +596,7 @@ impl ChatPane {
             attachments: kept,
             uploading: None,
             batch_running: false,
+            send_when_ready: None,
             upload_window: None,
             uploaded: HashMap::new(),
             previews: HashMap::new(),
@@ -1458,6 +1463,7 @@ impl ChatPane {
                 // the text set here.
                 self.seen(cx);
                 self.slash_active = 0;
+                self.send_when_ready = None;
                 let text = self.composer.read(cx).value();
                 if self.slash_dismissed.as_deref() != Some(text.as_ref()) {
                     self.slash_dismissed = None;
@@ -1584,6 +1590,12 @@ impl ChatPane {
         // A side question goes to a fork, so the turn here need not be idle.
         // It takes the text alone: the files wait for the next message.
         let side = slash::side_question(&self.chat.catalog, &text).map(str::to_owned);
+        // Sent while a file uploads, it goes once the last is up; whatever
+        // stops it then is said then.
+        if side.is_none() && self.send_refusal().is_none() && self.waits_for_uploads() {
+            self.send_when_ready = Some(self.draft_generation);
+            return cx.notify();
+        }
         let refusal = match side {
             Some(_) => self.agent_refusal(),
             None => self.send_refusal().or_else(|| self.attachments_refusal()),
@@ -1684,6 +1696,9 @@ impl ChatPane {
             return cx.notify();
         }
         self.restore = Some(text.to_owned());
+        // Its text and files join the draft: a send waiting there is not
+        // for what it becomes.
+        self.send_when_ready = None;
         self.resend = Some(Resend {
             id: id.to_owned(),
             text: text.to_owned(),
@@ -1725,6 +1740,7 @@ impl ChatPane {
             }
             Err(error) => {
                 this.restore = Some(typed);
+                this.send_when_ready = None;
                 this.refused(&error, cx);
             }
         });
@@ -1778,6 +1794,22 @@ impl ChatPane {
             }
         });
         cx.notify();
+    }
+
+    /// Asks for the messages waiting behind the turn to be answered now,
+    /// ending nothing the agent runs. The turn may go on, taking them in, so
+    /// Stop stays Stop.
+    pub(super) fn send_now(&mut self, cx: &mut Context<Self>) {
+        let now = ChatRequest {
+            action: ChatAction::SendNow.into(),
+            ..Default::default()
+        };
+        self.notice = None;
+        self.send(now, cx, |this, result, cx| {
+            if let Err(error) = result {
+                this.refused(&error, cx);
+            }
+        });
     }
 
     /// Asks the host to end the agent. The pane becomes a terminal, and this
@@ -1922,16 +1954,19 @@ impl ChatPane {
     }
 
     /// Copies a message: the user's text, or the whole reply an agent's
-    /// text ends, as its Markdown. Its Copy shows a check for a second.
+    /// text ends, as its Markdown: since the user's message or the notice
+    /// that started it, as the timeline lays replies out. Its Copy shows a
+    /// check for a second.
     pub(super) fn copy_message(&mut self, index: usize, cx: &mut Context<Self>) {
         let items = &self.chat.items;
         let Some(item) = items.get(index) else {
             return;
         };
         let text = if item.kind == i32::from(ChatItemKind::Assistant) {
+            let starts = [ChatItemKind::User, ChatItemKind::Notice].map(i32::from);
             let start = items[..index]
                 .iter()
-                .rposition(|item| item.kind == i32::from(ChatItemKind::User))
+                .rposition(|item| starts.contains(&item.kind))
                 .map_or(0, |at| at + 1);
             items[start..=index]
                 .iter()
@@ -1943,8 +1978,19 @@ impl ChatPane {
         } else {
             item.text.clone()
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let id = item.id.clone();
+        self.copy(id, text, cx);
+    }
+
+    /// Copies a code block's code, without its fences. The block's Copy,
+    /// `key`, shows a check for a second.
+    pub(super) fn copy_code(&mut self, key: String, code: &str, cx: &mut Context<Self>) {
+        self.copy(key, code.to_owned(), cx);
+    }
+
+    /// Puts `text` on the clipboard and shows the check of the Copy `key`.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         let wait = cx.background_executor().timer(COPIED_FOR);
         let done = cx.spawn(async move |this, cx| {
             wait.await;
@@ -1954,13 +2000,14 @@ impl ChatPane {
             })
             .ok();
         });
-        self.copied = Some((id, done));
+        self.copied = Some((key, done));
         cx.notify();
     }
 
-    /// Whether the message `id`'s Copy shows its check.
-    pub(super) fn just_copied(&self, id: &str) -> bool {
-        self.copied.as_ref().is_some_and(|(copied, _)| copied == id)
+    /// The Copy that shows its check, if any: a message's id, or a code
+    /// block's key.
+    pub(super) fn copied_key(&self) -> Option<&str> {
+        self.copied.as_ref().map(|(key, _)| key.as_str())
     }
 
     /// Forks the conversation through the end of the reply whose last text

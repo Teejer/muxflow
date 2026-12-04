@@ -141,8 +141,9 @@ pub(super) fn layout(items: &[ChatItem], turn: ChatTurnState) -> Vec<Entry> {
             steps = 0;
         }
         match kind(item) {
-            // A message of the user's starts the next reply.
-            ChatItemKind::User => end_reply(&mut entries, text.take()),
+            // A message of the user's starts the next reply, and so does a
+            // notice: of a subagent's report that woke the agent, mostly.
+            ChatItemKind::User | ChatItemKind::Notice => end_reply(&mut entries, text.take()),
             ChatItemKind::Assistant => text = Some(entries.len()),
             _ => {}
         }
@@ -191,6 +192,17 @@ fn end_reply(entries: &mut [Entry], text: Option<usize>) {
     if let Some(Entry::Item { reply_end, .. }) = text.and_then(|at| entries.get_mut(at)) {
         *reply_end = true;
     }
+}
+
+/// Whether the reply that ends at item `index` is the last before the
+/// user's next message. A fork is cut at that message, so it takes every
+/// reply the agent gave on its own before it: only the last can offer one.
+pub(super) fn ends_turn(items: &[ChatItem], index: usize) -> bool {
+    items[index + 1..]
+        .iter()
+        .map(kind)
+        .take_while(|kind| *kind != ChatItemKind::User)
+        .all(|kind| kind != ChatItemKind::Assistant)
 }
 
 /// The index of the entry that holds item `index`, if any does: entries
@@ -341,17 +353,6 @@ fn steps_start(items: &[ChatItem]) -> usize {
         .map_or(0, |at| at + 1)
 }
 
-/// A command or a subagent runs, which Escape leaves alone: only Stop, or
-/// the task's own X, stops one.
-pub(super) fn escape_spares(items: &[ChatItem]) -> bool {
-    let command = |item: &ChatItem| {
-        item.tool.as_ref().is_some_and(|tool| {
-            tool_kind(tool) == ChatToolKind::Command && status(tool) == ChatToolStatus::Running
-        })
-    };
-    running_subagents(items).next().is_some() || items[steps_start(items)..].iter().any(command)
-}
-
 /// What the working line says the agent does now.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Doing {
@@ -477,13 +478,13 @@ pub(super) fn background_label(count: usize, commands: bool) -> String {
     }
 }
 
-/// "+2 agents": the subagents running in the background after the first,
-/// whose pill names it.
-pub(super) fn more_agents_label(count: usize) -> String {
+/// "2 agents": the pill of the subagents running in the background, when
+/// there is more than one to name.
+pub(super) fn agents_label(count: usize) -> String {
     if count == 1 {
-        "+1 agent".to_owned()
+        "1 agent".to_owned()
     } else {
-        format!("+{count} agents")
+        format!("{count} agents")
     }
 }
 
@@ -743,6 +744,37 @@ mod tests {
     }
 
     #[test]
+    fn each_reply_to_a_report_that_woke_the_agent_carries_its_buttons() {
+        let items = [
+            user("u"),
+            says("a1"),
+            item("w1", ChatItemKind::Notice, "Audit the docs reported back"),
+            says("a2"),
+            item("w2", ChatItemKind::Notice, "Audit the tests reported back"),
+            read("r"),
+            says("a3"),
+        ];
+        let entries = [
+            plain(0),
+            end(1),
+            plain(2),
+            end(3),
+            plain(4),
+            plain(5),
+            end(6),
+        ];
+        assert_eq!(layout(&items, IDLE), entries);
+        // A fork is cut at the user's next message, so only the last reply
+        // before it offers one.
+        let more = [items.as_slice(), &[user("u2"), says("a4")]].concat();
+        let forkable: Vec<usize> = [1, 3, 6, 8]
+            .into_iter()
+            .filter(|index| ends_turn(&more, *index))
+            .collect();
+        assert_eq!(forkable, [6, 8]);
+    }
+
+    #[test]
     fn an_entry_is_found_for_each_item_it_holds() {
         let items = [user("u"), read("r1"), read("r2"), read("r3"), says("a")];
         let entries = layout(&items, IDLE);
@@ -918,26 +950,6 @@ mod tests {
         assert_eq!(doing(&[other]).label, "Update the task list…");
     }
 
-    #[test]
-    fn escape_spares_a_command_or_subagent_that_runs() {
-        let command = running(tool("c", ChatToolKind::Command, "sleep 15"));
-        let reading = running(tool("r", ChatToolKind::Read, "src/view.rs"));
-        let agent = running(tool("g", ChatToolKind::Subagent, "Explore"));
-        let mut thinking = thought("t");
-        thinking.streaming = true;
-        assert!(!escape_spares(&[user("u"), thinking]));
-        assert!(!escape_spares(&[user("u"), reading.clone()]));
-        assert!(escape_spares(&[user("u"), command.clone()]));
-        // Beside a newer step, and with a message queued behind it.
-        assert!(escape_spares(&[user("u"), command.clone(), reading]));
-        let mut queued = user("q");
-        queued.queued = true;
-        assert!(escape_spares(&[user("u"), command.clone(), queued]));
-        assert!(escape_spares(&[user("u"), agent, says("a")]));
-        // One left running from an earlier reply is not this one's.
-        assert!(!escape_spares(&[command, says("a"), user("u")]));
-    }
-
     fn subagent(id: &str, kind: &str) -> ChatItem {
         let mut item = running(tool(
             id,
@@ -1046,8 +1058,8 @@ mod tests {
         assert_eq!(background_label(2, true), "2 commands");
         assert_eq!(background_label(1, false), "1 background task");
         assert_eq!(background_label(2, false), "2 background tasks");
-        assert_eq!(more_agents_label(1), "+1 agent");
-        assert_eq!(more_agents_label(2), "+2 agents");
+        assert_eq!(agents_label(1), "1 agent");
+        assert_eq!(agents_label(2), "2 agents");
     }
 
     #[test]

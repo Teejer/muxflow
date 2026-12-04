@@ -2,7 +2,11 @@
 //! The measures are the design's (`docs/design/chat-mock.html`), in CSS
 //! pixels at 100% UI scale.
 
-use std::{rc::Rc, sync::Arc};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+};
 
 use desktop_core::connection::chat::{
     ChatConnection, ChatItem, ChatItemKind, ChatTool, ChatToolKind, ChatToolStatus, ChatTurnState,
@@ -12,8 +16,8 @@ use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ExternalPaths, FontWeight,
     HighlightStyle, Hsla, ImageCacheError, ImageSource, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window,
-    base::{TextView, TextViewStyle},
+    StyleRefinement, Styled, WeakEntity, Window,
+    base::{TextView, TextViewStyle, text::CodeBlock},
     canvas,
     component::{
         Icon, h_flex, menu::ContextMenuExt, message_scroller::MessageScroller,
@@ -44,8 +48,8 @@ use super::{
     timeline::{self, Entry as Laid},
 };
 
-/// `.tl { width: min(640px, 100%) }`.
-const COLUMN: f32 = 640.;
+/// `.tl { width: min(736px, 100%) }`: 46rem, as T3 Code's chat.
+const COLUMN: f32 = 736.;
 /// The least space between the column and the pane's edge.
 const GUTTER: f32 = 16.;
 /// `.chat.wide`: what the details card takes on the right, and the least
@@ -67,7 +71,7 @@ const COMPACTED: &str = "Context compacted";
 
 /// The space left and right of the column in a pane `width` wide, in pixels
 /// at `rem`. With the details card on show and room for both, the column
-/// moves left: `max(24px, (100% - 252px - 640px) / 2)`.
+/// moves left: `max(24px, (100% - 252px - 736px) / 2)`.
 pub(super) fn column(width: Pixels, card: bool, rem: Pixels) -> (Pixels, Pixels) {
     let scaled = |css: f32| ui(css).to_pixels(rem);
     if card && width >= scaled(DETAILS_ROOM) {
@@ -76,6 +80,61 @@ pub(super) fn column(width: Pixels, card: bool, rem: Pixels) -> (Pixels, Pixels)
     }
     let side = ((width - scaled(COLUMN)) / 2.).max(scaled(GUTTER));
     (side, side)
+}
+
+/// A code block's top padding: room for its corner over the first line.
+const CODE_TOP: f32 = 32.;
+
+/// The id of the Copy of the code block `code` in the message `item`. Two
+/// blocks of one message with the same code share it, and copy the same.
+pub(super) fn code_copy_id(item: &str, code: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    code.hash(&mut hasher);
+    format!("chat-code-copy-{item}-{:016x}", hasher.finish())
+}
+
+/// A code block's corner: its language, and Copy, which shows while the
+/// pointer or the keyboard is on the reply, as the reply's own buttons do.
+fn code_corner(
+    block: &CodeBlock,
+    item: &str,
+    copied: Option<&str>,
+    group: &SharedString,
+    p: &Palette,
+    pane: WeakEntity<ChatPane>,
+) -> AnyElement {
+    let code = block.code();
+    let key = code_copy_id(item, &code);
+    let done = copied == Some(key.as_str());
+    let (name, glyph, ink) = if done {
+        ("Copied", IconName::Check, p.ok.into())
+    } else {
+        ("Copy code", IconName::Copy, p.chrome_faint.into())
+    };
+    let language = block.lang().filter(|lang| !lang.is_empty()).map(|lang| {
+        div()
+            .font_family(fonts::SANS)
+            .text_size(ui(12.))
+            .text_color(p.chrome_dim)
+            .child(lang)
+    });
+    h_flex()
+        .items_center()
+        .gap(ui(6.))
+        .children(language)
+        .child(message_button(
+            key.clone(),
+            name,
+            glyph,
+            ink,
+            (!done).then(|| group.clone()),
+            p,
+            move |_, _, cx| {
+                pane.update(cx, |pane, cx| pane.copy_code(key.clone(), &code, cx))
+                    .ok();
+            },
+        ))
+        .into_any_element()
 }
 
 /// The agent's Markdown, in the chat's own type.
@@ -103,7 +162,15 @@ fn markdown_style(p: &Palette, dark: bool) -> TextViewStyle {
                 .text_color(strong)
                 .font_weight(FontWeight::SEMIBOLD)
         })
-        .with_code_block(rounded.clone().border_1().border_color(p.chrome_hairline))
+        // The top padding clears the block's corner, its language and Copy,
+        // which sit 8px in and are 24px tall.
+        .with_code_block(
+            rounded
+                .clone()
+                .border_1()
+                .border_color(p.chrome_hairline)
+                .pt(ui(CODE_TOP)),
+        )
         .with_table(rounded.bg(p.chrome_bg))
         .with_table_head(
             StyleRefinement::default()
@@ -439,7 +506,7 @@ impl ChatPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = &self.chat.items[index].id;
-        let copied = self.just_copied(id);
+        let copied = self.copied_key() == Some(id.as_str());
         let (name, glyph, ink) = if copied {
             ("Copied", IconName::Check, palette.ok.into())
         } else {
@@ -534,9 +601,24 @@ impl ChatPane {
         let pane_id = self.pane_id.clone();
         let pressed = self.pressed.clone();
         let group = SharedString::from(format!("chat-reply-{id}"));
+        let corner = {
+            let (id, group, palette) = (id.clone(), group.clone(), *palette);
+            let copied = self.copied_key().map(str::to_owned);
+            let pane = cx.entity().downgrade();
+            move |block: &CodeBlock, _: &mut Window, _: &mut App| {
+                code_corner(
+                    block,
+                    &id,
+                    copied.as_deref(),
+                    &group,
+                    &palette,
+                    pane.clone(),
+                )
+            }
+        };
         let buttons = reply_end.then(|| {
             let mut buttons = vec![self.copy_button(index, false, &group, palette, cx)];
-            if self.capabilities().fork {
+            if self.capabilities().fork && timeline::ends_turn(&self.chat.items, index) {
                 let id = id.clone();
                 // On its way: stays on, in the accent colour, and still, until
                 // the host answers.
@@ -569,6 +651,7 @@ impl ChatPane {
                 TextView::new(&text)
                     .style(markdown_style(palette, dark))
                     .selectable(true)
+                    .code_block_actions(corner)
                     // An agent's text never fetches anything: an image is
                     // shown as its alt text instead.
                     .image_source(|_| {
@@ -1027,7 +1110,13 @@ impl ChatPane {
             timeline::doing(&self.chat.items)
         };
         let label: SharedString = doing.label.into();
-        let escape = self.escape_stops() && self.stopping.is_none();
+        let escape = (self.stoppable() && self.stopping.is_none()).then(|| {
+            if self.escape_sends_now() {
+                "Esc to send now"
+            } else {
+                "Esc to stop"
+            }
+        });
         let time = timeline::elapsed(self.elapsed(cx));
         v_flex()
             .id("chat-working")
@@ -1070,14 +1159,15 @@ impl ChatPane {
                                 .child(time),
                         )
                     })
-                    .when(escape, |line| {
+                    .when_some(escape, |line, escape| {
                         line.child(
                             div()
                                 .id("chat-working-escape")
                                 .test_support()
                                 .flex_none()
                                 .text_color(palette.chrome_faint)
-                                .child("· Esc to stop"),
+                                .aria_label(escape)
+                                .child(format!("· {escape}")),
                         )
                     }),
             )
@@ -1469,24 +1559,24 @@ mod tests {
     #[test]
     fn the_column_is_centred_and_keeps_a_gutter() {
         let rem = px(16.);
-        assert_eq!(column(px(1000.), false, rem), (px(180.), px(180.)));
-        assert_eq!(column(px(640.), false, rem), (px(16.), px(16.)));
+        assert_eq!(column(px(1000.), false, rem), (px(132.), px(132.)));
+        assert_eq!(column(px(736.), false, rem), (px(16.), px(16.)));
         assert_eq!(column(px(300.), false, rem), (px(16.), px(16.)));
     }
 
     #[test]
     fn the_column_moves_left_of_the_details_card_when_both_fit() {
         let rem = px(16.);
-        // `max(24px, (100% - 252px - 640px) / 2)`.
-        assert_eq!(column(px(1200.), true, rem), (px(154.), px(406.)));
-        assert_eq!(column(px(940.), true, rem), (px(24.), px(276.)));
+        // `max(24px, (100% - 252px - 736px) / 2)`.
+        assert_eq!(column(px(1200.), true, rem), (px(106.), px(358.)));
+        assert_eq!(column(px(1036.), true, rem), (px(24.), px(276.)));
         // Too narrow for both: the column stays centred under the card.
-        assert_eq!(column(px(900.), true, rem), (px(130.), px(130.)));
+        assert_eq!(column(px(900.), true, rem), (px(82.), px(82.)));
     }
 
     #[test]
     fn the_column_follows_the_ui_scale() {
-        assert_eq!(column(px(1200.), false, px(20.)), (px(200.), px(200.)));
+        assert_eq!(column(px(1200.), false, px(20.)), (px(140.), px(140.)));
     }
 
     /// One of the chat's small texts: the ink it is drawn in, on the surface

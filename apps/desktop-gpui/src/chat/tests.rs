@@ -1211,36 +1211,39 @@ fn escape_stops_the_agent_while_it_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn escape_leaves_a_running_command_to_stop_and_a_queued_message_says_it_waits(
-    cx: &mut TestAppContext,
-) {
-    let mut shell = shell(cx);
+fn escape_sends_a_queued_message_now_and_otherwise_stops_as_stop_does(cx: &mut TestAppContext) {
+    let mut shell = open(cx);
+    shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));
+    assert_eq!(shell.label("chat-working-escape"), "Esc to stop");
+    // A message sent behind the turn: Escape has it answered now, and stops
+    // nothing.
     let mut queued = item("u2", ChatItemKind::User, "Also the fixture.");
     queued.queued = true;
-    shell.chat(snapshot_in(
-        10,
-        state(ChatTurnState::Working),
-        vec![
-            item("u1", ChatItemKind::User, "Scrape the subreddits."),
-            with_status(
-                tool("c1", ChatToolKind::Command, "run", "bu root_reddit_r7"),
-                ChatToolStatus::Running,
-            ),
-            queued,
-        ],
-        "",
-    ));
-    // The message sent behind it leaves the working line saying what runs.
-    assert_eq!(shell.label("chat-working"), "Running bu root_reddit_r7…");
+    shell.chat(event(12, ChatChange::Item(queued.clone())));
     assert!(shell.shows("chat-queued-u2"));
-    assert!(!shell.shows("chat-queued-u1"));
-    // Escape does not stop the command, nor says it would.
-    assert!(!shell.shows("chat-working-escape"));
+    assert_eq!(shell.label("chat-working-escape"), "Esc to send now");
     shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
     assert_eq!(shell.host.count(ChatAction::Interrupt), 0);
-    // Stop still does.
+    // Stop still stops, and then Escape sends nothing more.
     shell.click("chat-send");
     assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
+
+    // Taken in, nothing waits: Escape is Stop, also while a command runs.
+    shell.chat(event(13, ChatChange::State(state(ChatTurnState::Idle))));
+    shell.chat(event(14, ChatChange::State(state(ChatTurnState::Working))));
+    queued.queued = false;
+    shell.chat(event(15, ChatChange::Updated(queued)));
+    let command = with_status(
+        tool("c1", ChatToolKind::Command, "run", "bu root_reddit_r7"),
+        ChatToolStatus::Running,
+    );
+    shell.chat(event(16, ChatChange::Item(command)));
+    shell.press("escape");
+    assert_eq!(shell.host.count(ChatAction::Interrupt), 2);
+    assert_eq!(shell.host.count(ChatAction::SendNow), 1);
 }
 
 #[gpui_kit::test]
@@ -1286,7 +1289,6 @@ const AGAIN: &str = "Press Ctrl+C again to return to the terminal";
 fn ctrl_c_stops_the_agent_and_a_second_press_returns_to_the_terminal(cx: &mut TestAppContext) {
     let mut shell = open(cx);
     shell.chat(event(11, ChatChange::State(state(ChatTurnState::Working))));
-    // Even while a command runs, which Escape leaves alone.
     shell.press("ctrl-c");
     assert_eq!(shell.host.count(ChatAction::Interrupt), 1);
     assert!(shell.named(AGAIN));
@@ -3424,6 +3426,66 @@ fn copy_takes_the_message_or_its_whole_reply_and_shows_a_check_for_a_second(
     assert_eq!(shell.label("chat-copy-a2"), "Copied");
 }
 
+/// A code block's Copy, there while the pointer is on its reply, takes the
+/// block's code alone, without its fences, and shows a check for a second.
+#[gpui_kit::test]
+fn a_code_blocks_copy_takes_its_code_alone_and_shows_a_check_for_a_second(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.chat(snapshot(
+        10,
+        vec![
+            item("u0", ChatItemKind::User, "Show me."),
+            item(
+                "a0",
+                ChatItemKind::Assistant,
+                "Run this:\n\n```bash\necho hi\necho there\n```\n\nThen:\n\n    x = 1\n",
+            ),
+        ],
+        "",
+    ));
+    let fenced = super::view::code_copy_id("a0", "echo hi\necho there");
+    let indented = super::view::code_copy_id("a0", "x = 1");
+    assert!(shell.shows(&fenced) && shell.shows(&indented));
+    shell.hover("chat-item-a0");
+    shell.click(&fenced);
+    assert_eq!(
+        clipboard(&mut shell).as_deref(),
+        Some("echo hi\necho there")
+    );
+    assert_eq!(shell.label(&fenced), "Copied");
+    assert_eq!(shell.label(&indented), "Copy code");
+    shell.wait(std::time::Duration::from_secs(1));
+    assert_eq!(shell.label(&fenced), "Copy code");
+    shell.click(&indented);
+    assert_eq!(clipboard(&mut shell).as_deref(), Some("x = 1"));
+}
+
+/// A subagent's report wakes the agent, and the notice of it starts a reply
+/// of its own: Copy takes that reply alone, and only the last reply before
+/// the user's next message offers a fork, which is cut at that message.
+#[gpui_kit::test]
+fn a_reply_to_a_report_is_copied_alone_and_only_the_last_forks(cx: &mut TestAppContext) {
+    let mut shell = shell(cx);
+    shell.chat(snapshot(
+        10,
+        vec![
+            item("u0", ChatItemKind::User, "Audit the docs."),
+            item("a0", ChatItemKind::Assistant, "The agent is running."),
+            item("w0", ChatItemKind::Notice, "Audit the docs reported back"),
+            item("a1", ChatItemKind::Assistant, "The docs agent is back."),
+        ],
+        "",
+    ));
+    assert!(shell.shows("chat-copy-a0") && !shell.shows("chat-fork-a0"));
+    assert!(shell.shows("chat-copy-a1") && shell.shows("chat-fork-a1"));
+    shell.hover("chat-item-a1");
+    shell.click("chat-copy-a1");
+    assert_eq!(
+        clipboard(&mut shell).as_deref(),
+        Some("The docs agent is back.")
+    );
+}
+
 /// The agents' runtime, which shows a pane the host opened once the
 /// topology has it, as the app runs it.
 fn follow_panes(shell: &mut Shell) {
@@ -3626,7 +3688,7 @@ fn the_chip_comes_and_goes_with_the_list_and_stays_while_the_chat_is_idle(cx: &m
     ));
     assert_eq!(shell.label("chat-tasks"), "1 command");
     assert!(!shell.shows("chat-working"));
-    // A subagent has a pill of its own, named; the ones after it are a count.
+    // The subagents share one pill: one is named, more are a count.
     let audit = task(
         "b2",
         ChatTaskKind::Subagent,
@@ -3651,10 +3713,7 @@ fn the_chip_comes_and_goes_with_the_list_and_stays_while_the_chat_is_idle(cx: &m
         14,
         ChatChange::State(with_tasks(ChatTurnState::Idle, vec![audit, docs])),
     ));
-    assert_eq!(
-        shell.label("chat-tasks"),
-        "Explore: audit the tests, +1 agent"
-    );
+    assert_eq!(shell.label("chat-tasks"), "2 agents");
     assert!(!shell.shows("chat-tasks-others"));
     // The agent's pill says how long it has run, so it ticks though no turn
     // works and the list is closed.
@@ -4162,7 +4221,7 @@ mod attachments {
     }
 
     #[gpui_kit::test]
-    fn send_waits_while_a_file_uploads_to_a_remote_host(cx: &mut TestAppContext) {
+    fn send_pressed_while_a_file_uploads_goes_once_it_is_up(cx: &mut TestAppContext) {
         let mut shell = open(cx);
         shell.remote();
         shell.host.state().upload_outcome = UploadOutcome::Hold;
@@ -4178,25 +4237,72 @@ mod attachments {
         assert_eq!(shell.host.count(ChatAction::Send), 0);
         assert_eq!(
             shell.label("chat-notice"),
-            "The attachments are still uploading."
+            "Sends when the upload finishes."
         );
         assert_eq!(shell.composer_text(), "Screenshots and the log attached.");
 
         shell.finish_upload();
-        // Its check, for a moment, where the bar was.
-        assert_eq!(
-            shell.label("chat-attachment-1"),
-            "muxflow-gpui.log, uploaded"
-        );
-        assert!(!shell.shows("chat-attachment-progress-1"));
-        shell.wait(Duration::from_secs(2));
-        assert_eq!(shell.label("chat-attachment-1"), "muxflow-gpui.log, 12 B");
-        shell.press("enter");
         let sent = shell.host.last(ChatAction::Send);
+        assert_eq!(sent.text, "Screenshots and the log attached.");
         assert_eq!(
             sent.attachments[0].path,
             format!("{STAGED}/muxflow-gpui.log")
         );
+        assert_eq!(shell.composer_text(), "");
+        assert!(!shell.shows("chat-attachment-1"));
+    }
+
+    #[gpui_kit::test]
+    fn a_waiting_send_is_taken_back_by_a_change_and_said_when_the_upload_fails(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shell = open(cx);
+        shell.remote();
+        shell.host.state().upload_outcome = UploadOutcome::Hold;
+        let dir = tempfile::tempdir().unwrap();
+        shell.drop_files(&files(&dir, &["muxflow-gpui.log"]));
+        shell.input("The log");
+        shell.press("enter");
+        // Typing more means it is not done: nothing goes when the file is up.
+        shell.input(" from the crash.");
+        assert!(!shell.shows("chat-notice"));
+        shell.finish_upload();
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+        assert_eq!(shell.composer_text(), "The log from the crash.");
+
+        // A file taken out takes the send back with it.
+        shell.drop_files(&files(&dir, &["shot.png"]));
+        shell.press("enter");
+        assert_eq!(
+            shell.label("chat-notice"),
+            "Sends when the upload finishes."
+        );
+        shell.hover("chat-attachment-2");
+        shell.click("chat-attachment-x-2");
+        shell.uploads_settle();
+        assert!(!shell.shows("chat-notice"));
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+
+        // A file that fails says why nothing went, and the draft stays.
+        shell.drop_files(&files(&dir, &["card.png"]));
+        shell.press("enter");
+        assert_eq!(
+            shell.label("chat-notice"),
+            "Sends when the upload finishes."
+        );
+        {
+            let state = shell.host.state();
+            let held = state.uploads.last().expect("an upload");
+            let failed = transfer(held, "failed", json!({"error": "disk full"}));
+            held.sink.send(failed).unwrap();
+        }
+        shell.uploads_settle();
+        assert_eq!(shell.host.count(ChatAction::Send), 0);
+        assert_eq!(
+            shell.label("chat-notice"),
+            "An attachment failed to upload. Retry or remove it."
+        );
+        assert_eq!(shell.composer_text(), "The log from the crash.");
     }
 
     #[gpui_kit::test]
