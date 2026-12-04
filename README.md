@@ -40,6 +40,9 @@ upstream and adds:
   release certificate, pinned in the tree. Such an APK cannot upgrade an officially
   signed install in place; uninstall the official app first, which clears app data.
 
+![Muxflow's AI assistant panel: the AI tab in the segment bar, the sources it may
+see, and a question answered in the panel](./docs/assets/fork-ai-panel.png)
+
 Fork builds live in [this repository's releases](https://github.com/Teejer/muxflow/releases);
 the apps' in-app update checks still point at upstream.
 
