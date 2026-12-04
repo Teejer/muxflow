@@ -26,7 +26,12 @@ upstream and adds:
 - **AI assistant panel** (desktop): an AI tab in the right panel that talks to any
   OpenAI-compatible endpoint configured in Settings → Assistant (base URL, model,
   API key). Each tab keeps its own conversation, and you choose which sources the
-  assistant may see: Session, Files, Git, Ports and Automations.
+  assistant may see: Session, Files, Git, Ports and Automations. It also works on
+  the live session: the assistant reads what the current pane is showing and types
+  commands or text into it with your approval — you see the exact text before it
+  lands, and submitting it is a separate decision — so for something like `sudo`
+  the assistant can line the command up and you type the password yourself in the
+  pane.
 - **Workspace restore**: the desktop app reopens remembered workspaces when a host's
   tmux server comes back without them, with a toggle in Settings. The host side
   remembers its tmux sessions and recreates them after a death, with that switch
