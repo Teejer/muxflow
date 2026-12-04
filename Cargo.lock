@@ -3716,6 +3716,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-assistant-phone-proxy"
+version = "0.1.0"
+dependencies = [
+ "desktop-core",
+ "futures",
+ "serde",
+ "serde_json",
+ "tmux-control",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4777,6 +4790,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "hayro",
+ "host-assistant-phone-proxy",
  "image",
  "libc",
  "live-markdown",
