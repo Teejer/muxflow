@@ -16,10 +16,16 @@ check v0.2.0-ios-internal 0.2.0 false internal
 check v0.2.0-rc.1 0.2.0-rc.1 true none
 check v0.2.0-rc.1-ios 0.2.0-rc.1 true external
 check v0.2.0-rc.1-ios-internal 0.2.0-rc.1 true internal
+# The fork's own revision suffix: named in the release, still the tree version,
+# still not a prerelease, still orthogonal to the iOS switch.
+check v0.2.0-1 0.2.0-1 false none
+check v0.2.0-1-ios 0.2.0-1 false external
+check v0.2.0-1-rc.1 0.2.0-1-rc.1 true none
 
 for tag in 0.2.0 v0.2 v0.2.0-beta.1 v0.2.0-internal v0.2.0-ios-external \
   v0.2.0-ios-rc.1 v0.2.0-ios-internal-extra v0.2.0-rc. v0.2.0-rc.1-ios-ios \
-  v0.2.0-ios/extra 'v0.2.0-ios internal'; do
+  v0.2.0-ios/extra 'v0.2.0-ios internal' v0.2.0-1-x v0.2.0-rc.1-1 \
+  v0.2.0-1.2 v0.2.0--1; do
   if bash "$repo_root/release/tag-info.sh" "$tag" >/dev/null 2>&1; then
     printf 'Accepted unsupported tag: %s\n' "$tag" >&2
     exit 1
