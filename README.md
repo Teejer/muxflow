@@ -32,6 +32,12 @@ upstream and adds:
   lands, and submitting it is a separate decision — so for something like `sudo`
   the assistant can line the command up and you type the password yourself in the
   pane.
+- **OpenCode chat (ACP)**: OpenCode sessions run in Muxflow's chat view, not only
+  in a terminal pane. The host speaks the JSON-RPC protocol of `opencode acp`:
+  conversations render as chat items (turns, tool calls, subagent rows), the
+  composer steers a running session, permission questions surface in the chat,
+  and reopening a chat replays its conversation (upstream
+  [PR #126](https://github.com/gal064/muxflow/pull/126), pending).
 - **Workspace restore**: the desktop app reopens remembered workspaces when a host's
   tmux server comes back without them, with a toggle in Settings. The host side
   remembers its tmux sessions and recreates them after a death, with that switch
