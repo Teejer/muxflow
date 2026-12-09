@@ -252,7 +252,7 @@ impl Dialect for OpenCode {
 
     fn done(&mut self, _done: Done, _out: &mut Out<Job>) {}
 
-    fn connected(&mut self, tag: &Tag, out: &mut Out<Job>) {
+    fn connected(&mut self, tag: &Tag, out: &mut Out<Job>) -> Option<Job> {
         self.launch = tag.launch.clone();
         self.cwd.clone_from(&tag.cwd);
         self.session.clone_from(&tag.session);
@@ -286,6 +286,9 @@ impl Dialect for OpenCode {
             Asked::Initialize,
             out,
         );
+        // The ACP link needs no look at the agent's pane: everything comes
+        // over the socket, so there is no job to wait for the process.
+        None
     }
 
     fn message(&mut self, message: &str, out: &mut Out<Job>) {
