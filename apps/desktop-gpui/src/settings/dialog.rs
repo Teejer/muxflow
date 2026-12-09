@@ -3,7 +3,10 @@
 //! and behavior from `features/shell/SettingsDialog.tsx`.
 
 use desktop_core::{
-    app_state::{AgentSoundMode, AppTabViewMode, MarkdownAppearance, NumberKeys, ThemePreference},
+    app_state::{
+        AgentSoundMode, AppTabViewMode, ExplorerRoot, MarkdownAppearance, NumberKeys,
+        ThemePreference,
+    },
     notifications::{emit_test_notification, notification_permission_status},
 };
 use gpui_kit::{
@@ -111,6 +114,11 @@ const NUMBER_KEYS: [(NumberKeys, &str); 2] = [
     (NumberKeys::Agents, "Agents"),
 ];
 
+const EXPLORER_ROOTS: [(ExplorerRoot, &str); 2] = [
+    (ExplorerRoot::Repository, "Repository root"),
+    (ExplorerRoot::WorkingDirectory, "Terminal's directory"),
+];
+
 const MARKDOWN_VIEWS: [(AppTabViewMode, &str); 4] = [
     (AppTabViewMode::Source, "Source"),
     (AppTabViewMode::Live, "Live"),
@@ -179,6 +187,7 @@ fn open_view(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SettingsDialog> {
+    crate::host_restore::refresh_on_screen(cx);
     let view = cx.new(|cx| SettingsDialog::new(tab, controller, window, cx));
     let shown = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -377,8 +386,8 @@ impl SettingsDialog {
         });
         let keyboard = cx.new(|cx| KeyboardSettings::new(window, cx));
         let snooze_times = cx.new(|cx| {
-            let mut input =
-                InputState::new(window, cx).placeholder("1h, 3h, tomorrow 09:00, mon 09:00");
+            let mut input = InputState::new(window, cx)
+                .placeholder(crate::agents::snooze::DEFAULT_TIMES.join(", "));
             input.set_value(prefs.snooze_times.join(", "), window, cx);
             input
         });
@@ -471,6 +480,9 @@ impl SettingsDialog {
         }));
         // The host's answer to a change of its agent mode, or another host's.
         subscriptions.push(cx.observe_global::<AgentMode>(|_, cx| cx.notify()));
+        // The host's workspace-restore answer, asked for as Settings opened.
+        subscriptions
+            .push(cx.observe_global::<crate::host_restore::HostRestore>(|_, cx| cx.notify()));
         let mut this = Self {
             tab,
             controller,
@@ -1120,6 +1132,31 @@ impl SettingsDialog {
         )
         .child(self.host_restore_section(cx))
         .child(self.snooze_section(cx))
+        .child(
+            v_flex()
+                .gap(ui(5.))
+                .child(caption("Files panel starts at", cx))
+                .child(radios(
+                    "settings-explorer-root",
+                    "Files panel starts at",
+                    &EXPLORER_ROOTS,
+                    prefs.explorer_root,
+                    |root, window, cx| update(|prefs| prefs.explorer_root = root, window, cx),
+                ))
+                .child(hint(
+                    "Inside a Git repository, the tree starts at the repository root or at the terminal's current directory. The Git panel always shows the whole repository.",
+                    cx,
+                )),
+        )
+        .child(setting_check(
+            "settings-explorer-show-ignored",
+            "Show Git-ignored files by default",
+            prefs.explorer_show_ignored,
+            false,
+            Some("The eye button in the Files header still switches them for the current root."),
+            |on, window, cx| update(|prefs| prefs.explorer_show_ignored = on, window, cx),
+            cx,
+        ))
     }
 
     /// The host's own workspace-restore switch, in the host's section of the
@@ -1174,7 +1211,7 @@ impl SettingsDialog {
                             .aria_label("Snooze wake times"),
                     )
                     .child(hint(
-                        "What an agent's Snooze menu offers, separated by commas: 30m, 3h, 18:30, tomorrow 09:00, mon 09:00. Pick a time… is always there too.",
+                        "What an agent's Snooze menu offers, separated by commas. For example, 30m, 3h, 18:30, tomorrow 09:00, 2d 09:00, or mon 09:00. Pick a time… is always there too.",
                         cx,
                     )),
             )

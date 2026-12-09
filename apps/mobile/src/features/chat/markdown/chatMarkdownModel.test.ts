@@ -287,7 +287,7 @@ describe("chat Markdown links", () => {
   });
 
   it("marks inline code that could name a file, and only that", () => {
-    expect(only("`/home/me/tmp/pr-review.md` `src/a.rs:12:3` `cargo test` `/` `1/2` `a//b` `dir/` `https://x.dev/a` `a b/c`")).toEqual({
+    expect(only("`/home/me/tmp/pr-review.md` `src/a.rs:12:3` `cargo test` `/` `1/2` `a//b` `dir/` `ftp://x.dev/a` `a b/c`")).toEqual({
       kind: "paragraph",
       content: [
         { text: "/home/me/tmp/pr-review.md", code: true, path: "/home/me/tmp/pr-review.md" },
@@ -304,9 +304,55 @@ describe("chat Markdown links", () => {
         { text: " " },
         { text: "dir/", code: true },
         { text: " " },
-        { text: "https://x.dev/a", code: true },
+        { text: "ftp://x.dev/a", code: true },
         { text: " " },
         { text: "a b/c", code: true },
+      ],
+    });
+  });
+
+  it("links inline code that is a web address alone, as code", () => {
+    expect(only("`https://host.ts.net:8790/` `HTTP://x.dev/a(b)?q=1#c` `https://` `see https://x.dev` `https://x.dev/<a>` ``https://x.dev``")).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "https://host.ts.net:8790/", code: true, href: "https://host.ts.net:8790/" },
+        { text: " " },
+        { text: "HTTP://x.dev/a(b)?q=1#c", code: true, href: "HTTP://x.dev/a(b)?q=1#c" },
+        { text: " " },
+        { text: "https://", code: true },
+        { text: " " },
+        { text: "see https://x.dev", code: true },
+        { text: " " },
+        { text: "https://x.dev/<a>", code: true },
+        { text: " " },
+        { text: "https://x.dev", code: true },
+      ],
+    });
+  });
+
+  it("marks a bare path in the text that could name a file, and only that", () => {
+    expect(only("Wrote /home/me/reports/weekly/2026-12-07.md. See ~/notes/a_b.md, (/srv/a.rs:12:3) and **/srv/a.rs**")).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "Wrote " },
+        { text: "/home/me/reports/weekly/2026-12-07.md", path: "/home/me/reports/weekly/2026-12-07.md" },
+        { text: ". See " },
+        { text: "~/notes/a_b.md", path: "~/notes/a_b.md" },
+        { text: ", (" },
+        { text: "/srv/a.rs:12:3", path: "/srv/a.rs:12:3" },
+        { text: ") and " },
+        { text: "/srv/a.rs", strong: true, path: "/srv/a.rs" },
+      ],
+    });
+    const text = "and/or 120/124 /tmp / https://x.dev/a/b src/a/b.rs ~/ /a//b [/srv/a.rs](https://x.dev) [see /srv/a/b.md](#notes) ![shot /srv/out/a.png](/srv/out/a.png)";
+    expect(only(text)).toEqual({
+      kind: "paragraph",
+      content: [
+        { text: "and/or 120/124 /tmp / " },
+        { text: "https://x.dev/a/b", href: "https://x.dev/a/b" },
+        { text: " src/a/b.rs ~/ /a//b " },
+        { text: "/srv/a.rs", href: "https://x.dev" },
+        { text: " see /srv/a/b.md shot /srv/out/a.png" },
       ],
     });
   });
