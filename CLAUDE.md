@@ -26,6 +26,12 @@ then stop.
   integration tests). CI runs the full workspace suite.
 - Run one Cargo or Docker build at a time across the machine, including
   background builds (T070).
+- On macinf, keep the rustup directory override to 1.100.1
+  (`rustup override set 1.100.1`, set 2026-12-09). The pinned 1.97.1 links
+  corrupt proc-macro dylibs on macinf's macOS: dlopen fails "mis-aligned
+  LINKEDIT string pool" and builds die with cascading E0463 "can't find
+  crate" for `*_derive` crates. vulpes/archpro system rust 1.100.1 builds
+  the same tree fine.
 - After a timeout, confirm build processes have exited (`pgrep -a rustc`,
   `pgrep -a ld.lld`) before retrying. Never rerun a timed-out suite unchanged.
 - Review subagents read code without building.
