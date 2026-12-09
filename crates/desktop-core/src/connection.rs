@@ -134,8 +134,8 @@ pub mod helper;
 mod helper_release;
 mod transport;
 pub use transport::{
-    SSHTransportPreferences, close_all_control_masters, set_ssh_transport_preferences,
-    spawn_orphan_reaper,
+    SSHTransportPreferences, close_all_control_masters, grant_ssh_master_retrial,
+    set_ssh_transport_preferences, spawn_orphan_reaper,
 };
 use transport::{
     SshLease, acquire_control_master, acquire_control_master_for_socket,

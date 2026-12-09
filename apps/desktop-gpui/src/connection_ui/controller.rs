@@ -718,8 +718,14 @@ impl ConnectionController {
         }
     }
 
-    /// Restarts the active host's bridge.
+    /// Restarts the active host's bridge. Reached from the Reconnect control
+    /// and from putting a silent host on screen, both of them a person saying
+    /// "try it now", so the auth-failure breaker lets one attempt through.
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        let profile_id = self.active_profile_id();
+        if let Some(link) = self.links.link(&profile_id) {
+            desktop_core::connection::grant_ssh_master_retrial(&link.connection);
+        }
         self.bump_active_epoch();
         self.settle(cx);
     }

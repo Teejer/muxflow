@@ -1095,3 +1095,125 @@ fn borrows_a_live_user_master_over_the_real_socket() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "borrowed\n");
 }
+
+#[test]
+fn a_deliberate_reconnect_gets_one_attempt_past_the_breaker() {
+    let temporary = tempfile::tempdir().unwrap();
+    let master = master_entry("trial-host", None, &temporary.path().join("trial.sock")).unwrap();
+    for attempt in 1..=BREAKER_FAILURE_THRESHOLD {
+        coordinate_master_state(
+            &master,
+            &|| false,
+            |_, _| Ok(MasterLiveness::Live),
+            || Err(format!("auth attempt {attempt} refused")),
+        )
+        .expect_err("the failure must surface");
+    }
+    assert!(
+        coordinate_master_state(
+            &master,
+            &|| false,
+            |_, _| Ok(MasterLiveness::Live),
+            || panic!("the open breaker must not authenticate on its own")
+        )
+        .is_err_and(|error| error.contains("retries paused")),
+        "the cooldown holds against the automatic loop"
+    );
+    {
+        let mut state = master.coordination.state.lock().unwrap();
+        state.manual_trial = true;
+    }
+    // The click is the person saying the cause is fixed; one establishment
+    // proceeds, and it is the only one the click can buy.
+    coordinate_master_state(
+        &master,
+        &|| false,
+        |_, _| Ok(MasterLiveness::Live),
+        || Ok((MasterProcess::External, false)),
+    )
+    .expect("the manual attempt must reach authentication");
+    assert!(!master.coordination.state.lock().unwrap().manual_trial);
+}
+
+#[test]
+fn a_failed_manual_attempt_leaves_the_breaker_closed_for_the_next_one() {
+    let temporary = tempfile::tempdir().unwrap();
+    let master = master_entry("retry-host", None, &temporary.path().join("retry2.sock")).unwrap();
+    for _ in 0..BREAKER_FAILURE_THRESHOLD {
+        coordinate_master_state(
+            &master,
+            &|| false,
+            |_, _| Ok(MasterLiveness::Live),
+            || Err("auth refused".to_owned()),
+        )
+        .expect_err("the failure must surface");
+    }
+    {
+        let mut state = master.coordination.state.lock().unwrap();
+        state.manual_trial = true;
+    }
+    coordinate_master_state(
+        &master,
+        &|| false,
+        |_, _| Ok(MasterLiveness::Live),
+        || Err("auth still refused".to_owned()),
+    )
+    .expect_err("the manual attempt can fail like any other");
+    let state = master.coordination.state.lock().unwrap();
+    assert_eq!(
+        state.establish_failures,
+        BREAKER_FAILURE_THRESHOLD + 1,
+        "a failed manual attempt counts, so the next cooldown is longer"
+    );
+    assert!(state.breaker_opened.is_some());
+}
+
+#[test]
+fn granting_a_retrial_finds_the_master_by_target_and_config() {
+    let temporary = tempfile::tempdir().unwrap();
+    let socket = temporary.path().join("grant.sock");
+    let target = "grant-host.example";
+    // The entry exists once the bridge has contended for the socket; the
+    // lookup follows the target and config path, not the socket path, which
+    // the registry may have relocated for length.
+    master_entry(target, Some("/tmp/other-config"), &socket).unwrap();
+    grant_ssh_master_retrial(&ConnectionSpec::Ssh {
+        profile_id: "profile-1".into(),
+        target: target.into(),
+        config_path: Some("/tmp/other-config".into()),
+    });
+    let masters = ssh_masters().lock().unwrap();
+    let entry = masters
+        .masters
+        .values()
+        .find(|entry| entry.target == target)
+        .expect("the entry is registered");
+    assert!(entry.coordination.state.lock().unwrap().manual_trial);
+    drop(masters);
+    // A different config path is a different master and stays un-granted.
+    grant_ssh_master_retrial(&ConnectionSpec::Ssh {
+        profile_id: "profile-2".into(),
+        target: target.into(),
+        config_path: None,
+    });
+    let masters = ssh_masters().lock().unwrap();
+    let entry = masters
+        .masters
+        .values()
+        .find(|entry| entry.target == target)
+        .expect("the entry is registered");
+    assert!(entry.coordination.state.lock().unwrap().manual_trial);
+    assert_eq!(
+        entry.config_path.as_deref(),
+        Some("/tmp/other-config"),
+        "the grant must not create a second entry"
+    );
+    assert_eq!(
+        masters
+            .masters
+            .values()
+            .filter(|entry| entry.target == target)
+            .count(),
+        1
+    );
+}

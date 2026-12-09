@@ -46,6 +46,9 @@ struct SshMasterState {
     /// How many times the breaker has opened, which sets the cooldown.
     breaker_trips: u32,
     breaker_opened: Option<Instant>,
+    /// The user asked for this host to be tried again. Consumed by the next
+    /// establishment, which gets past an open cooldown exactly once.
+    manual_trial: bool,
 }
 
 impl Default for SshMasterState {
@@ -59,6 +62,7 @@ impl Default for SshMasterState {
             establish_failures: 0,
             breaker_trips: 0,
             breaker_opened: None,
+            manual_trial: false,
         }
     }
 }
@@ -244,6 +248,29 @@ static SSH_MASTERS: OnceLock<Mutex<SshMasterRegistry>> = OnceLock::new();
 
 fn ssh_masters() -> &'static Mutex<SshMasterRegistry> {
     SSH_MASTERS.get_or_init(|| Mutex::new(SshMasterRegistry::default()))
+}
+
+/// The user asked for this host to be reached again, right now, from the
+/// Reconnect control. One establishment gets past an open breaker cooldown;
+/// see the note in the breaker check inside `coordinate_master_state`. An
+/// entry that does not exist yet needs nothing: a target never tried has
+/// nothing to cool down.
+pub fn grant_ssh_master_retrial(connection: &ConnectionSpec) {
+    let ConnectionSpec::Ssh {
+        target,
+        config_path,
+        ..
+    } = connection
+    else {
+        return;
+    };
+    let masters = ssh_masters().lock().unwrap();
+    if let Some(master) = masters.masters.values().find(|entry| {
+        entry.target == *target && entry.config_path.as_deref() == config_path.as_deref()
+    }) {
+        master.coordination.state.lock().unwrap().manual_trial = true;
+        master.coordination.changed.notify_all();
+    }
 }
 
 pub(in crate::connection) fn acquire_control_master(
@@ -713,12 +740,18 @@ fn coordinate_master_state(
                 // The breaker keeps a target that cannot authenticate from
                 // being hammered: each failed establishment is a server-side
                 // authentication attempt, which on a Duo-protected host is a
-                // push that will time out.
-                if transport_preferences().retry_breaker
+                // push that will time out. A deliberate Reconnect is allowed
+                // through once, because the person clicking knows what the
+                // counter cannot: the approval was just given, the cable was
+                // just replugged. One click is one authentication, so it
+                // cannot become the storm the breaker exists to stop.
+                let manual_trial = std::mem::take(&mut state.manual_trial);
+                if !manual_trial
+                    && transport_preferences().retry_breaker
                     && let Some(remaining) = breaker_remaining(&state, Instant::now())
                 {
                     return Err(format!(
-                        "SSH master retries paused after {} consecutive failures; the next attempt is allowed in {}s",
+                        "SSH master retries paused after {} consecutive failures; the next attempt is allowed in {}s. Reconnect tries once now, and one more failed sign-in costs one more approval.",
                         state.establish_failures,
                         remaining.as_secs().max(1)
                     ));
