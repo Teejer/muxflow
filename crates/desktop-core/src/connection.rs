@@ -133,11 +133,14 @@ pub use profiles::ProfileStore;
 pub mod helper;
 mod helper_release;
 mod transport;
+pub use transport::{
+    SSHTransportPreferences, close_all_control_masters, set_ssh_transport_preferences,
+    spawn_orphan_reaper,
+};
 use transport::{
     SshLease, acquire_control_master, acquire_control_master_for_socket,
     discard_owned_control_masters, host_helper_path, ssh_profile_control_socket,
 };
-pub use transport::{close_all_control_masters, spawn_orphan_reaper};
 
 /// One answer, as the reader delivers it to the thread that is waiting.
 ///

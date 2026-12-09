@@ -11,11 +11,14 @@ use super::ConnectionSpec;
 
 mod control_master;
 pub(crate) use control_master::discard_owned_control_masters;
+pub use control_master::{
+    SSHTransportPreferences, close_all_control_masters, set_ssh_transport_preferences,
+    spawn_orphan_reaper,
+};
 pub(super) use control_master::{
     SshLease, acquire_control_master, acquire_control_master_cancellable,
     acquire_control_master_for_socket, ssh_profile_control_socket,
 };
-pub use control_master::{close_all_control_masters, spawn_orphan_reaper};
 
 pub(super) fn spawn_bridge(
     connection: &ConnectionSpec,

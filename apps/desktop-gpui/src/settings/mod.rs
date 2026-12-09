@@ -58,6 +58,19 @@ impl Global for Settings {}
 static DEFAULTS: LazyLock<Prefs> =
     LazyLock::new(|| Prefs::from_state(&PersistedAppState::default()));
 
+/// Hands the SSH transport settings to the transport, which reads them on
+/// every master decision: borrow, warm window, breaker. Existing leases keep
+/// their route; a master already cooling releases on the window it was given.
+fn publish_transport(prefs: &Prefs) {
+    desktop_core::connection::set_ssh_transport_preferences(
+        desktop_core::connection::SSHTransportPreferences {
+            adopt_user_masters: prefs.ssh_adopt_user_masters,
+            own_master_idle: Duration::from_secs(prefs.ssh_own_master_idle_secs),
+            retry_breaker: prefs.ssh_retry_breaker,
+        },
+    );
+}
+
 /// The preferences as they are now.
 pub fn get(cx: &App) -> &Prefs {
     cx.try_global::<Settings>()
@@ -102,6 +115,7 @@ pub fn update(change: impl FnOnce(&mut Prefs), window: &mut Window, cx: &mut App
     let settings = cx.global_mut::<Settings>();
     settings.prefs = after.clone();
     *settings.latest.lock().unwrap() = after.clone();
+    publish_transport(&after);
     if (after.theme, after.ui_scale) != (before.theme, before.ui_scale) {
         let system = cx.window_appearance();
         theme::apply(after.theme, after.ui_scale, system, cx);
@@ -272,6 +286,7 @@ pub fn reload(state: &PersistedAppState, cx: &mut App) {
     let settings = cx.global_mut::<Settings>();
     *settings.latest.lock().unwrap() = prefs.clone();
     settings.prefs = prefs.clone();
+    publish_transport(&prefs);
     let system = cx.window_appearance();
     theme::apply(prefs.theme, prefs.ui_scale, system, cx);
     cx.refresh_windows();
@@ -281,6 +296,7 @@ pub fn reload(state: &PersistedAppState, cx: &mut App) {
 pub fn init(cx: &mut App) {
     let state = load_app_state(&cx.global::<Core>().app_state).unwrap_or_default();
     let prefs = Prefs::from_state(&state);
+    publish_transport(&prefs);
     cx.set_global(Settings {
         latest: Arc::new(Mutex::new(prefs.clone())),
         prefs,

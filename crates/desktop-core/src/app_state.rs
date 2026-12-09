@@ -261,6 +261,26 @@ pub struct ShellPreferences {
     /// left out of the frontend's contract as `snooze_times` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number_keys: Option<NumberKeys>,
+    /// Settings → Connection's SSH transport section: whether the app may
+    /// borrow control masters the user's own `ssh` created, how long its own
+    /// master stays warm after the last connection leaves it, and whether
+    /// repeated failed sign-ins pause retries. GPUI only, so left out of the
+    /// frontend's contract as `snooze_times` is; each field being absent is
+    /// "never set", so the transport's own default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_transport: Option<SshTransportSettings>,
+}
+
+/// The stored form of the SSH transport settings, written by Settings and read
+/// once per change into the transport. The fields are individually optional so
+/// a file that knows only some of them still loads, with the rest at the
+/// transport defaults.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTransportSettings {
+    pub adopt_user_masters: Option<bool>,
+    pub own_master_idle_secs: Option<u64>,
+    pub retry_breaker: Option<bool>,
 }
 
 /// What ⌘1–9 select: the sidebar's workspaces, or its agents in list order.
@@ -912,6 +932,11 @@ mod tests {
                 }),
                 snooze_times: Some(vec!["30m".into(), "tomorrow 08:30".into()]),
                 number_keys: Some(NumberKeys::Agents),
+                ssh_transport: Some(SshTransportSettings {
+                    adopt_user_masters: Some(false),
+                    own_master_idle_secs: Some(86_400),
+                    retry_breaker: Some(false),
+                }),
             },
             commands: CommandPreferences {
                 shortcut_overrides: HashMap::from([("window.new".into(), Some("Ctrl+T".into()))]),

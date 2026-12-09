@@ -29,6 +29,9 @@ struct RemoteMeasurementSnapshot {
     control_master_reuse_successes: u64,
     control_master_establishment_successes: u64,
     control_master_failures: u64,
+    user_master_adoption_successes: u64,
+    user_master_adoption_reuses: u64,
+    user_master_adoption_failures: u64,
     interactive_bridge_spawn_attempts: u64,
     interactive_bridge_spawn_successes: u64,
     interactive_bridge_spawn_failures: u64,
@@ -57,6 +60,9 @@ pub(crate) enum RemoteOperation {
     ControlMasterReuseSuccess,
     ControlMasterEstablishmentSuccess,
     ControlMasterFailure,
+    UserMasterAdoptionSuccess,
+    UserMasterAdoptionReuse,
+    UserMasterAdoptionFailure,
     InteractiveBridgeSpawnAttempt,
     InteractiveBridgeSpawnSuccess,
     InteractiveBridgeSpawnFailure,
@@ -84,6 +90,13 @@ pub(crate) fn record_remote_operation(operation: RemoteOperation) {
             measurements.control_master_establishment_successes += 1
         }
         RemoteOperation::ControlMasterFailure => measurements.control_master_failures += 1,
+        RemoteOperation::UserMasterAdoptionSuccess => {
+            measurements.user_master_adoption_successes += 1
+        }
+        RemoteOperation::UserMasterAdoptionReuse => measurements.user_master_adoption_reuses += 1,
+        RemoteOperation::UserMasterAdoptionFailure => {
+            measurements.user_master_adoption_failures += 1
+        }
         RemoteOperation::InteractiveBridgeSpawnAttempt => {
             measurements.interactive_bridge_spawn_attempts += 1
         }

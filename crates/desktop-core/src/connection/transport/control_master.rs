@@ -8,7 +8,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock, RwLock},
     thread,
     time::{Duration, Instant},
 };
@@ -39,6 +39,13 @@ struct SshMasterState {
     revalidation_generation: u64,
     leases: usize,
     idle_generation: u64,
+    /// Establishments that failed back to back. Every one of them was a real
+    /// authentication attempt against the server, which for a Duo-protected
+    /// host means a push that timed out; the breaker uses this count.
+    establish_failures: u32,
+    /// How many times the breaker has opened, which sets the cooldown.
+    breaker_trips: u32,
+    breaker_opened: Option<Instant>,
 }
 
 impl Default for SshMasterState {
@@ -49,8 +56,29 @@ impl Default for SshMasterState {
             revalidation_generation: 0,
             leases: 0,
             idle_generation: 0,
+            establish_failures: 0,
+            breaker_trips: 0,
+            breaker_opened: None,
         }
     }
+}
+
+/// The breaker opens after this many consecutive failed establishments, and
+/// each cooldown doubles from the base up to the cap. A host whose
+/// authentication genuinely cannot succeed (a pending Duo approval, a revoked
+/// key) is retried at most six times an hour this way instead of once per
+/// reconnect tick.
+const BREAKER_FAILURE_THRESHOLD: u32 = 3;
+const BREAKER_BASE_COOLDOWN: Duration = Duration::from_secs(600);
+const BREAKER_MAX_COOLDOWN: Duration = Duration::from_secs(3_600);
+
+/// Remaining lockout for this master, if the breaker is open.
+fn breaker_remaining(state: &SshMasterState, now: Instant) -> Option<Duration> {
+    let opened = state.breaker_opened?;
+    let trips = state.breaker_trips.clamp(1, 6);
+    let cooldown =
+        (BREAKER_BASE_COOLDOWN.saturating_mul(1u32 << (trips - 1))).min(BREAKER_MAX_COOLDOWN);
+    cooldown.checked_sub(now.duration_since(opened))
 }
 
 enum MasterLifecycle {
@@ -68,6 +96,9 @@ enum MasterLifecycle {
 enum MasterProcess {
     Owned(OwnedMaster),
     External,
+    /// A live control master created by the user's own ssh_config, adopted for
+    /// reuse. This process never kills or unlinks it.
+    User,
 }
 
 struct OwnedMaster {
@@ -126,8 +157,78 @@ impl SshLease {
 
 impl Drop for SshLease {
     fn drop(&mut self) {
-        release_control_master(&self.master, Duration::from_secs(60));
+        release_control_master(&self.master, transport_preferences().own_master_idle);
     }
+}
+
+/// The SSH transport settings from Settings → Connection, with what headless
+/// runs need layered over them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SSHTransportPreferences {
+    /// Borrow a live control master the user's own ssh_config created — and
+    /// its authentication — instead of authenticating one of our own. For a
+    /// Duo-protected host this is the difference between one push per login
+    /// and one per connection burst.
+    pub adopt_user_masters: bool,
+    /// How long an owned master is kept warm after the last lease releases
+    /// it. Short windows re-authenticate (and re-push) on every burst.
+    pub own_master_idle: Duration,
+    /// Stop spawning ssh after repeated failed establishments until the
+    /// breaker's cooldown has passed.
+    pub retry_breaker: bool,
+}
+
+/// The idle window before the app tears down its own master. An hour ago it
+/// was 60 seconds, which made every return to the app a fresh authentication.
+const DEFAULT_OWN_MASTER_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+
+impl Default for SSHTransportPreferences {
+    fn default() -> Self {
+        Self {
+            adopt_user_masters: true,
+            own_master_idle: DEFAULT_OWN_MASTER_IDLE,
+            retry_breaker: true,
+        }
+    }
+}
+
+fn transport_preferences() -> SSHTransportPreferences {
+    *SSH_TRANSPORT_PREFERENCES
+        .get_or_init(|| RwLock::new(SSHTransportPreferences::default()))
+        .read()
+        .unwrap()
+}
+
+/// The app-facing setter. Environment variables override the pushed values so
+/// a headless run or a debugging session can pin the transport without editing
+/// saved app state.
+pub fn set_ssh_transport_preferences(mut preferences: SSHTransportPreferences) {
+    if let Ok(value) = std::env::var("MUXFLOW_SSH_ADOPT_USER_MASTERS") {
+        preferences.adopt_user_masters = value.trim() != "0";
+    }
+    if let Ok(value) = std::env::var("MUXFLOW_SSH_CONTROL_MASTER_IDLE_SECS")
+        && let Some(idle) = parse_idle_timeout(&value)
+    {
+        preferences.own_master_idle = idle;
+    }
+    if let Ok(value) = std::env::var("MUXFLOW_SSH_RETRY_BREAKER") {
+        preferences.retry_breaker = value.trim() != "0";
+    }
+    let lock =
+        SSH_TRANSPORT_PREFERENCES.get_or_init(|| RwLock::new(SSHTransportPreferences::default()));
+    *lock.write().unwrap() = preferences;
+}
+
+static SSH_TRANSPORT_PREFERENCES: OnceLock<RwLock<SSHTransportPreferences>> = OnceLock::new();
+
+/// The idle window from `MUXFLOW_SSH_CONTROL_MASTER_IDLE_SECS`, kept between
+/// one second and a week so a typo cannot park a master forever or spin the
+/// reaper.
+fn parse_idle_timeout(value: &str) -> Option<Duration> {
+    let seconds: u64 = value.trim().parse().ok()?;
+    (1..=604_800)
+        .contains(&seconds)
+        .then(|| Duration::from_secs(seconds))
 }
 
 #[derive(Default)]
@@ -161,6 +262,11 @@ pub(in crate::connection) fn acquire_control_master_cancellable(
         return Ok(None);
     };
     let socket = ssh_profile_control_socket(profile_id, target, config_path.as_deref())?;
+    if let Some(lease) =
+        adopt_user_control_master(target, config_path.as_deref(), &socket, &cancelled)?
+    {
+        return Ok(Some(lease));
+    }
     let lease = ensure_control_master_entry(target, config_path.as_deref(), &socket, &cancelled)?;
     Ok(Some(lease))
 }
@@ -247,7 +353,7 @@ fn ensure_control_master_entry_inner(
             Ok(_) => {}
             Err(error) => {
                 drop(state);
-                release_control_master(&master_entry, Duration::from_secs(60));
+                release_control_master(&master_entry, transport_preferences().own_master_idle);
                 return Err(error);
             }
         }
@@ -258,7 +364,7 @@ fn ensure_control_master_entry_inner(
     let outcome = match coordinate_master(&master_entry, target, config_path, socket, cancelled) {
         Ok(outcome) => outcome,
         Err(error) => {
-            release_control_master(&master_entry, Duration::from_secs(60));
+            release_control_master(&master_entry, transport_preferences().own_master_idle);
             return Err(error);
         }
     };
@@ -318,7 +424,10 @@ fn coordinate_master(
             // whose local lease count cannot include this bridge. Reusing it
             // would let that owner tear it down underneath us. External
             // sockets are therefore preserved but always bypassed directly.
-            MasterProcess::External => external_master_liveness(socket),
+            // An adopted user master reaches here only if its entry raced
+            // into the coordination loop; the same conservative bypass
+            // applies.
+            MasterProcess::External | MasterProcess::User => external_master_liveness(socket),
         },
         || establish_control_master(target, config_path, socket, &control_cancelled),
     )?;
@@ -328,6 +437,7 @@ fn coordinate_master(
     Ok(outcome)
 }
 
+#[derive(Debug)]
 struct CoordinationOutcome {
     reused: bool,
     owned_generation: Option<u64>,
@@ -347,6 +457,229 @@ fn external_master_liveness(socket: &Path) -> Result<MasterLiveness, String> {
     } else {
         Ok(MasterLiveness::Replace)
     }
+}
+
+/// Takes over a live control master that the user's own ssh_config created
+/// for the same target, so the app rides its authentication instead of
+/// paying for one of its own. Returns `Ok(None)` when there is nothing to
+/// adopt and the normal per-profile path should run.
+fn adopt_user_control_master(
+    target: &str,
+    config_path: Option<&str>,
+    own_socket: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<SshLease>, String> {
+    if !transport_preferences().adopt_user_masters {
+        return Ok(None);
+    }
+    // A master this app already runs for the profile wins; the hot reuse
+    // path pays no probe.
+    if registry_entry_is_ready(own_socket) {
+        return Ok(None);
+    }
+    let Some(user_socket) = configured_user_control_socket(target, config_path) else {
+        return Ok(None);
+    };
+    if user_socket == own_socket {
+        return Ok(None);
+    }
+    let entry = master_entry(target, config_path, &user_socket)?;
+    // A master adopted earlier in this run is trusted without a probe; the
+    // same tradeoff the owned-master hot path makes.
+    if matches!(
+        entry.coordination.state.lock().unwrap().lifecycle,
+        MasterLifecycle::Ready {
+            process: MasterProcess::User,
+            needs_probe: false,
+        }
+    ) {
+        reserve_control_master(&entry)?;
+        crate::perf_log::record_remote_operation(
+            crate::perf_log::RemoteOperation::UserMasterAdoptionReuse,
+        );
+        return Ok(Some(SshLease {
+            master: entry,
+            route: LeaseRoute::Multiplexed,
+        }));
+    }
+    if matches!(
+        entry.coordination.state.lock().unwrap().lifecycle,
+        MasterLifecycle::Closing { .. }
+    ) {
+        return Ok(None);
+    }
+    if !user_master_responsive(target, config_path, &user_socket, cancelled) {
+        crate::perf_log::record_remote_operation(
+            crate::perf_log::RemoteOperation::UserMasterAdoptionFailure,
+        );
+        abandon_user_master_entry(&user_socket);
+        return Ok(None);
+    }
+    let adopted = {
+        let mut state = entry.coordination.state.lock().unwrap();
+        match state.lifecycle {
+            MasterLifecycle::Idle | MasterLifecycle::Ready { .. } => {
+                state.lifecycle = MasterLifecycle::Ready {
+                    process: MasterProcess::User,
+                    needs_probe: false,
+                };
+                entry.coordination.changed.notify_all();
+                true
+            }
+            MasterLifecycle::Establishing | MasterLifecycle::Closing { .. } => false,
+        }
+    };
+    if !adopted {
+        return Ok(None);
+    }
+    reserve_control_master(&entry)?;
+    crate::perf_log::record_remote_operation(
+        crate::perf_log::RemoteOperation::UserMasterAdoptionSuccess,
+    );
+    Ok(Some(SshLease {
+        master: entry,
+        route: LeaseRoute::Multiplexed,
+    }))
+}
+
+fn registry_entry_is_ready(socket: &Path) -> bool {
+    let entry = ssh_masters().lock().unwrap().masters.get(socket).cloned();
+    entry.is_some_and(|entry| {
+        matches!(
+            entry.coordination.state.lock().unwrap().lifecycle,
+            MasterLifecycle::Ready { .. }
+        )
+    })
+}
+
+/// Drops an adopted entry once nobody holds it, so a dead user master stops
+/// steering every later acquire past its own establishment.
+fn abandon_user_master_entry(socket: &Path) {
+    let mut masters = ssh_masters().lock().unwrap();
+    let Some(entry) = masters.masters.get(socket) else {
+        return;
+    };
+    let abandoned = {
+        let state = entry.coordination.state.lock().unwrap();
+        matches!(
+            state.lifecycle,
+            MasterLifecycle::Ready {
+                process: MasterProcess::User,
+                ..
+            }
+        ) && state.leases == 0
+    };
+    if abandoned {
+        masters.masters.remove(socket);
+    }
+}
+
+/// The ControlPath the user's own ssh_config would use for this target.
+/// `ssh -G` applies Match blocks and expands the `%r`/`%h`/`%p` tokens, so
+/// what it prints is the very path an interactive `ssh target` would find.
+/// Resolution is cached: the config changes far less often than it is asked.
+type ResolvedUserSockets = HashMap<(String, Option<String>), Option<PathBuf>>;
+
+fn configured_user_control_socket(target: &str, config_path: Option<&str>) -> Option<PathBuf> {
+    static CACHE: OnceLock<Mutex<ResolvedUserSockets>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let key = (target.to_owned(), config_path.map(str::to_owned));
+    if let Some(cached) = cache.lock().unwrap().get(&key) {
+        return cached.clone();
+    }
+    let resolved = resolve_configured_control_socket(target, config_path);
+    cache.lock().unwrap().insert(key, resolved.clone());
+    resolved
+}
+
+fn resolve_configured_control_socket(target: &str, config_path: Option<&str>) -> Option<PathBuf> {
+    let mut command = ssh_base(config_path);
+    let output = command.arg("-G").arg(target).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_configured_control_socket(&String::from_utf8(output.stdout).ok()?)
+}
+
+fn parse_configured_control_socket(generated: &str) -> Option<PathBuf> {
+    let mut master_enabled = false;
+    let mut socket = None;
+    for line in generated.lines() {
+        if let Some(value) = line.strip_prefix("controlmaster ") {
+            master_enabled = matches!(value.trim(), "yes" | "auto" | "ask" | "autoask");
+        } else if let Some(value) = line.strip_prefix("controlpath ") {
+            socket = value
+                .split_whitespace()
+                .find(|path| *path != "none")
+                .map(PathBuf::from);
+        }
+    }
+    socket.filter(|_| master_enabled)
+}
+
+/// How recently a borrow probe failed at this socket; a dead user master is
+/// not re-probed on every acquire while the window holds.
+static USER_MASTER_FAILURES: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+
+fn user_master_recently_unresponsive(socket: &Path) -> bool {
+    USER_MASTER_FAILURES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap()
+        .get(socket)
+        .is_some_and(|failed| failed.elapsed() < Duration::from_secs(60))
+}
+
+fn record_user_master_unresponsive(socket: &Path) {
+    USER_MASTER_FAILURES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap()
+        .insert(socket.to_owned(), Instant::now());
+}
+
+/// A user master that answers `-O check` can still sit on a dead TCP path,
+/// because the check is answered locally by the mux process. Adoption opens
+/// one throwaway session instead, bounded. `PreferredAuthentications=none`
+/// makes a socket that cannot be borrowed fail at once rather than silently
+/// fall back to a fresh authenticated connection, which is exactly what a
+/// Duo user must not pay per probe.
+fn user_master_responsive(
+    target: &str,
+    config_path: Option<&str>,
+    socket: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> bool {
+    if validated_control_socket_identity(socket)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    if user_master_recently_unresponsive(socket) {
+        return false;
+    }
+    let mut command = ssh_base(config_path);
+    command
+        .arg("-S")
+        .arg(socket)
+        .args([
+            "-o",
+            "PreferredAuthentications=none",
+            "-o",
+            "RemoteCommand=none",
+            "-o",
+            "RequestTTY=no",
+        ])
+        .arg(target)
+        .arg("exit 0");
+    let responsive =
+        run_control_command(command, Duration::from_secs(5), cancelled).unwrap_or(false);
+    if !responsive {
+        record_user_master_unresponsive(socket);
+    }
+    responsive
 }
 
 fn coordinate_master_state(
@@ -374,6 +707,19 @@ fn coordinate_master_state(
                 continue;
             }
             MasterLifecycle::Idle => {
+                // The breaker keeps a target that cannot authenticate from
+                // being hammered: each failed establishment is a server-side
+                // authentication attempt, which on a Duo-protected host is a
+                // push that will time out.
+                if transport_preferences().retry_breaker
+                    && let Some(remaining) = breaker_remaining(&state, Instant::now())
+                {
+                    return Err(format!(
+                        "SSH master retries paused after {} consecutive failures; the next attempt is allowed in {}s",
+                        state.establish_failures,
+                        remaining.as_secs().max(1)
+                    ));
+                }
                 state.lifecycle = MasterLifecycle::Establishing;
                 drop(state);
                 break;
@@ -487,10 +833,22 @@ fn coordinate_master_state(
         Ok(value) => value,
         Err(error) => {
             state.lifecycle = MasterLifecycle::Idle;
+            // A cancellation is the user walking away, not an authentication
+            // failure; it must not count toward the breaker.
+            if transport_preferences().retry_breaker && !error.contains("cancelled") {
+                state.establish_failures = state.establish_failures.saturating_add(1);
+                if state.establish_failures >= BREAKER_FAILURE_THRESHOLD {
+                    state.breaker_trips = state.breaker_trips.saturating_add(1);
+                    state.breaker_opened = Some(Instant::now());
+                }
+            }
             master.coordination.changed.notify_all();
             return Err(error);
         }
     };
+    state.establish_failures = 0;
+    state.breaker_trips = 0;
+    state.breaker_opened = None;
     state.generation = state.generation.wrapping_add(1);
     let generation = state.generation;
     let owned_generation = matches!(process, MasterProcess::Owned(_)).then_some(generation);

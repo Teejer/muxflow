@@ -65,7 +65,28 @@ pub struct Prefs {
     pub snooze_times: Vec<String>,
     /// What ⌘1–9 jumps to.
     pub number_keys: NumberKeys,
+    /// Settings → Connection: SSH transport. Borrow a live control master the
+    /// user's own `ssh` created rather than authenticating one of our own;
+    /// how long, in seconds, the app's own master waits after its last lease;
+    /// and whether repeated failed sign-ins pause new authentications until
+    /// the cooldown passes.
+    pub ssh_adopt_user_masters: bool,
+    pub ssh_own_master_idle_secs: u64,
+    pub ssh_retry_breaker: bool,
 }
+
+/// The idle windows Settings offers the app's own control master. The shortest
+/// is still far longer than the one fixed window (a minute) that made every
+/// return to the app re-authenticate; on a Duo-protected host each failed or
+/// un-cached authentication is a push.
+pub const SSH_MASTER_IDLE_OPTIONS: [(u64, &str); 5] = [
+    (600, "10 min"),
+    (3_600, "1 h"),
+    (21_600, "6 h"),
+    (43_200, "12 h"),
+    (86_400, "24 h"),
+];
+const SSH_MASTER_IDLE_DEFAULT: u64 = 43_200;
 
 /// A terminal size typed or stored, held to what Settings offers.
 pub fn clamped_terminal_font_size(value: f64) -> u8 {
@@ -157,6 +178,23 @@ impl Prefs {
                 &shell.snooze_times.as_deref().unwrap_or_default().join(","),
             ),
             number_keys: shell.number_keys.unwrap_or_default(),
+            ssh_adopt_user_masters: shell
+                .ssh_transport
+                .and_then(|ssh| ssh.adopt_user_masters)
+                .unwrap_or(true),
+            ssh_own_master_idle_secs: shell
+                .ssh_transport
+                .and_then(|ssh| ssh.own_master_idle_secs)
+                .filter(|secs| {
+                    SSH_MASTER_IDLE_OPTIONS
+                        .iter()
+                        .any(|(window, _)| window == secs)
+                })
+                .unwrap_or(SSH_MASTER_IDLE_DEFAULT),
+            ssh_retry_breaker: shell
+                .ssh_transport
+                .and_then(|ssh| ssh.retry_breaker)
+                .unwrap_or(true),
         }
     }
 
@@ -186,6 +224,11 @@ impl Prefs {
         shell.new_host_chat = Some(self.new_host_chat);
         shell.snooze_times = Some(self.snooze_times.clone());
         shell.number_keys = Some(self.number_keys);
+        shell.ssh_transport = Some(desktop_core::app_state::SshTransportSettings {
+            adopt_user_masters: Some(self.ssh_adopt_user_masters),
+            own_master_idle_secs: Some(self.ssh_own_master_idle_secs),
+            retry_breaker: Some(self.ssh_retry_breaker),
+        });
         state.workspace_defaults = self.workspace_defaults.clone();
     }
 
@@ -283,6 +326,9 @@ mod tests {
                     .map(str::to_owned)
                     .to_vec(),
                 number_keys: NumberKeys::Workspaces,
+                ssh_adopt_user_masters: true,
+                ssh_own_master_idle_secs: 43_200,
+                ssh_retry_breaker: true,
             }
         );
     }

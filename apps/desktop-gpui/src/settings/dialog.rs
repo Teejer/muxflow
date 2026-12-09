@@ -33,7 +33,10 @@ use super::{
     AgentMode, AgentSetupStatus, agent_mode, agent_mode_change, agent_setup, get,
     keyboard::KeyboardSettings,
     notifier, on_runtime,
-    prefs::{AI_EXTENSION, AUTOMATIONS_EXTENSION, UI_SCALES, clamped_terminal_font_size},
+    prefs::{
+        AI_EXTENSION, AUTOMATIONS_EXTENSION, SSH_MASTER_IDLE_OPTIONS, UI_SCALES,
+        clamped_terminal_font_size,
+    },
     update,
 };
 use crate::ui::{
@@ -937,6 +940,50 @@ fn radios<T: Copy + PartialEq + 'static>(
         )
 }
 
+/// Settings → Connection: the SSH transport. These exist for hosts where a
+/// fresh authentication is an out-of-band approval: borrowing the user's own
+/// control master, and keeping the app's own warm, turn one approval per
+/// connection into one per window the user chose.
+fn ssh_transport_section(cx: &mut App) -> impl IntoElement + use<> {
+    let prefs = get(cx).clone();
+    v_flex()
+        .gap(ui(SETTINGS_ROW_GAP))
+        .child(legend("SSH", cx))
+        .child(setting_check(
+            "settings-ssh-adopt-user-masters",
+            "Reuse my own SSH connections",
+            prefs.ssh_adopt_user_masters,
+            false,
+            Some("When your own ssh_config keeps a control master open for a host, connect through it instead of authenticating again. On a host that asks for out-of-band approval, a Duo push for instance, this is what turns one approval per connection burst into the one you already gave. The app never closes a connection it did not create."),
+            |on, window, cx| update(|prefs| prefs.ssh_adopt_user_masters = on, window, cx),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .gap(ui(5.))
+                .child(caption("Keep muxflow's own connection warm", cx))
+                .child(radios(
+                    "settings-ssh-master-idle",
+                    "Keep muxflow's own connection warm",
+                    &SSH_MASTER_IDLE_OPTIONS,
+                    prefs.ssh_own_master_idle_secs,
+                    |secs, window, cx| {
+                        update(|prefs| prefs.ssh_own_master_idle_secs = secs, window, cx)
+                    },
+                ))
+                .child(check_hint("How long the app's own control master waits after its last connection leaves it before it closes. On a host that asks for approval, a short window means a fresh approval when you come back.", cx)),
+        )
+        .child(setting_check(
+            "settings-ssh-retry-breaker",
+            "Pause after repeated failed sign-ins",
+            prefs.ssh_retry_breaker,
+            false,
+            Some("After three failed authentications in a row, stop trying that host for ten minutes, doubling up to an hour. Without it, a reconnect loop can spend every approval you never gave, which is how accounts get locked."),
+            |on, window, cx| update(|prefs| prefs.ssh_retry_breaker = on, window, cx),
+            cx,
+        ))
+}
+
 /// "Set up agent status…" and why it is off, in the Connection tab under Delete.
 pub fn agent_setup_row(cx: &App) -> impl IntoElement + use<> {
     let status = agent_setup(cx)
@@ -1692,7 +1739,11 @@ impl Render for SettingsDialog {
             }
         }
         let body = match self.tab {
-            Tab::Connection => div().children(self.form.clone()).into_any_element(),
+            Tab::Connection => v_flex()
+                .gap(ui(SETTINGS_ROW_GAP))
+                .children(self.form.clone())
+                .child(ssh_transport_section(cx))
+                .into_any_element(),
             Tab::Workspace => self.workspace_tab(cx).into_any_element(),
             Tab::Assistant => self.assistant_tab(cx).into_any_element(),
             Tab::Terminal => self.terminal_tab(cx).into_any_element(),
