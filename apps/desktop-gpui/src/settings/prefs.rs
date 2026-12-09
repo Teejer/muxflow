@@ -86,7 +86,7 @@ pub const SSH_MASTER_IDLE_OPTIONS: [(u64, &str); 5] = [
     (43_200, "12 h"),
     (86_400, "24 h"),
 ];
-const SSH_MASTER_IDLE_DEFAULT: u64 = 43_200;
+const SSH_MASTER_IDLE_DEFAULT: u64 = 3_600;
 
 /// A terminal size typed or stored, held to what Settings offers.
 pub fn clamped_terminal_font_size(value: f64) -> u8 {
@@ -327,7 +327,7 @@ mod tests {
                     .to_vec(),
                 number_keys: NumberKeys::Workspaces,
                 ssh_adopt_user_masters: true,
-                ssh_own_master_idle_secs: 43_200,
+                ssh_own_master_idle_secs: 3_600,
                 ssh_retry_breaker: true,
             }
         );

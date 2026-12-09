@@ -178,9 +178,12 @@ pub struct SSHTransportPreferences {
     pub retry_breaker: bool,
 }
 
-/// The idle window before the app tears down its own master. An hour ago it
-/// was 60 seconds, which made every return to the app a fresh authentication.
-const DEFAULT_OWN_MASTER_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+/// The idle window before the app tears down its own master. It was 60
+/// seconds, which made every return to the app a fresh authentication. It is
+/// deliberately not much longer: a day-old master on a laptop host is usually
+/// a sleep-wedged one, and a borrowed wedge costs a stalled reconnect, where
+/// a clean teardown costs one deliberate authentication.
+const DEFAULT_OWN_MASTER_IDLE: Duration = Duration::from_secs(60 * 60);
 
 impl Default for SSHTransportPreferences {
     fn default() -> Self {
