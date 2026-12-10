@@ -13,6 +13,20 @@ it. Require matching `PROTOCOL_MAJOR` and reject mismatches without fallbacks.
 Bump the major only when a phone that is not updated yet cannot work with the
 new host. Harmless additive changes keep the major.
 
+## Desktop and mobile parity
+
+Keep the UI and features the same on desktop and mobile.
+- Fix a bug on both desktop and mobile in the same PR.
+- Before you build a new feature, confirm with the user whether it is
+  desktop-only. If it is relevant to the phone, build it on both in the same PR.
+- When the two must differ, confirm the difference with the user.
+
+## Agent parity
+
+When you fix one agent's integration (hooks, notifications, chat, status),
+check every other supported agent (Claude Code, Codex, pi, OpenCode) for the
+same problem and fix them in the same PR.
+
 ## Development cycle
 
 After a successful `gdev_cycle`, default to opening a PR and merging it into
@@ -35,9 +49,5 @@ then stop.
 
 Keep the desktop app MIT-licensed and exclude GPL and AGPL code. CI enforces
 the permissive allowlist in `deny.toml` with `cargo deny check licenses`.
-
-Do not read, port or paraphrase Zed's `editor`, `terminal`, `terminal_view` or
-`workspace` crates, or any other GPL or AGPL source. Work from the public APIs of
-`gpui`, `gpui-kit` and `alacritty_terminal`.
 
 Pin `gpui-kit` to an exact version and bump it in its own PR.

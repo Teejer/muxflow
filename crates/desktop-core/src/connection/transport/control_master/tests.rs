@@ -1030,12 +1030,12 @@ fn the_breaker_cooldown_doubles_and_caps_at_an_hour() {
 #[test]
 fn generated_config_resolves_a_user_socket_only_with_masters_on() {
     let socket = parse_configured_control_socket(
-        "hostname macinf\ncontrolmaster auto\ncontrolpath /home/t/.ssh/cm-t@macinf:22 /tmp/second.sock\n",
+        "hostname macinf\ncontrolmaster auto\ncontrolpath /home/u/.ssh/cm-u@macinf:22 /tmp/second.sock\n",
     )
     .expect("auto with a path resolves");
-    assert_eq!(socket, PathBuf::from("/home/t/.ssh/cm-t@macinf:22"));
+    assert_eq!(socket, PathBuf::from("/home/u/.ssh/cm-u@macinf:22"));
     assert!(
-        parse_configured_control_socket("controlmaster no\ncontrolpath /home/t/.ssh/cm\n")
+        parse_configured_control_socket("controlmaster no\ncontrolpath /home/u/.ssh/cm\n")
             .is_none(),
         "masters off must borrow nothing"
     );
@@ -1044,7 +1044,7 @@ fn generated_config_resolves_a_user_socket_only_with_masters_on() {
         "an unexpanded none is no socket"
     );
     assert!(
-        parse_configured_control_socket("controlpath /home/t/.ssh/cm\ncontrolmaster yes\n")
+        parse_configured_control_socket("controlpath /home/u/.ssh/cm\ncontrolmaster yes\n")
             .is_some(),
         "directive order must not matter"
     );

@@ -117,9 +117,11 @@ Facts about the host side the engineer must not re-derive (read
   and pumps stdin/stdout to it. Stdin closing tears the connection down.
 - The desktop's ssh options are `-T`, `-o BatchMode=yes`,
   `-o ServerAliveInterval=15`, `-o ServerAliveCountMax=3`,
-  `-o ConnectTimeout=10`, `-o Compression=yes`, `-o IPQoS=lowdelay`. The phone
-  reproduces the keepalive (15 s, 3 misses), the connect timeout and
-  compression through sshj settings.
+  `-o ConnectTimeout=10`, `-o IPQoS=lowdelay`. Instead of SSH compression,
+  the desktop asks the host to deflate its side of the connection
+  (`ClientHello.accept_stream_compression`). The phone reproduces the
+  keepalive (15 s, 3 misses) and the connect timeout through sshj settings,
+  and still asks sshj for compression.
 - The helper must already be installed by the desktop. The phone does not
   install it.
 - The executable stays at `$HOME/.local/bin/muxflow-host`. Its one production
@@ -1634,7 +1636,7 @@ when an `ACTIVE_ROOT` event arrives for that pane.
 | Sequence gap | §7.4 | silent reconnect; log |
 | Request timeout | 20 s | toast `"The host didn't answer in time."`; the initiating screen shows its own Retry. Three in a row with 15 s of silence → silent reconnect (§7.5) |
 | Host `error` frame, `retryable=false` | §7.4 | toast with `displayMessage`; reconnect |
-| Android kills the process despite the service | on next launch, `lastHostId` is set | auto-connect to `lastHostId` on cold start; no notification is lost that was already posted |
+| Android kills the process despite the service | on next launch, `lastHostId` is set | auto-connect to `lastHostId` on cold start and go to `/home` as a tap on its row does (not when another screen is already over Hosts); no notification is lost that was already posted |
 | Window at the laptop's size while the phone types | topology snapshot vs the grid last sent (§7.6 step 7) | none; the next input here takes the size back, rate-limited (D6) |
 
 Logging: `console.log` prefixed `[muxflow]`; one always-on, memory-only flight
