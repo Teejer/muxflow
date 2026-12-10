@@ -216,6 +216,16 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   const pickCommand = useCallback((command: ChatCommand) => setDraft((current) => withPickedCommand(current, command)), [setDraft]);
   const retry = useCallback(() => chatClient.retry(paneId), [paneId]);
 
+  // Swap this chat's pane to its terminal: the host ends the chat and starts
+  // the agent's own interactive program in the pane, resumed on the
+  // conversation. A host without the action refuses, and the refusal toasts.
+  const openTerminal = useCallback(() => {
+    void run(async () => {
+      await chatClient.toTerminal(paneId);
+      router.replace({ pathname: "/terminal/[paneId]", params: { paneId: toRouteParam(paneId), sessionId: toRouteParam(sessionId) } });
+    });
+  }, [chatClient, paneId, router, run, sessionId]);
+
   // Stop shows at once, until the turn stops working, the host refuses, the
   // connection goes, or no answer comes. A turn that ends while a message
   // waits behind it leaves the agent working, on that message's turn: the
@@ -358,6 +368,7 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
           title={title}
           agent={agent ? { adapterId: agent.adapterId, finished: markState(agent) === "done" } : undefined}
           onFiles={() => router.push({ pathname: "/files/[paneId]", params: { paneId: toRouteParam(paneId) } })}
+          onTerminal={openTerminal}
           voice={voice}
           voiceMode={voiceMode}
           focused={focused}

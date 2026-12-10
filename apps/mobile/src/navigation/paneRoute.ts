@@ -1,6 +1,7 @@
 // Where a pane opens: straight to its chat when the phone already knows it is
-// one, else its terminal, which still turns into the chat when the pane
-// becomes one while it is open.
+// one, else its terminal, which turns into the chat when the pane becomes one
+// while it is open. The Chat and Terminal header toggles swap the pane at the
+// host, so the wire's truth is all this needs.
 
 import type { SessionState } from "../store/sessionStore";
 import { toRouteParam } from "./routeParams";

@@ -130,12 +130,25 @@ impl ChatProvider for OpenCodeProvider {
         })
     }
 
-    fn terminal_options(&self, options: &v1::ChatOptions) -> Vec<String> {
-        let mut arguments = Vec::new();
-        if !options.model.is_empty() {
-            arguments.extend(["--model".to_owned(), options.model.clone()]);
+    fn terminal_options(&self, _options: &v1::ChatOptions) -> Vec<String> {
+        // The TUI takes no model flag (unlike `opencode run`): it carries
+        // the model through its session, so a `--model` here is rejected and
+        // the program prints its help instead of starting. Nothing to pass.
+        Vec::new()
+    }
+
+    fn interactive_command(
+        &self,
+        launch: &Launch,
+        arguments: &[String],
+        session: &str,
+    ) -> Vec<String> {
+        let mut argv = launch.program.clone();
+        argv.extend(arguments.iter().cloned());
+        if !session.is_empty() {
+            argv.extend(["--session".to_owned(), session.to_owned()]);
         }
-        arguments
+        argv
     }
 }
 
