@@ -106,6 +106,7 @@ enum MasterProcess {
 }
 
 struct OwnedMaster {
+    started_at: Instant,
     child: Child,
     socket_identity: SocketIdentity,
 }
@@ -276,11 +277,12 @@ pub fn grant_ssh_master_retrial(connection: &ConnectionSpec) {
 pub(in crate::connection) fn acquire_control_master(
     connection: &ConnectionSpec,
 ) -> Result<Option<SshLease>, String> {
-    acquire_control_master_cancellable(connection, || false)
+    acquire_control_master_cancellable(connection, false, || false)
 }
 
 pub(in crate::connection) fn acquire_control_master_cancellable(
     connection: &ConnectionSpec,
+    after_resume: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<SshLease>, String> {
     let ConnectionSpec::Ssh {
@@ -297,7 +299,13 @@ pub(in crate::connection) fn acquire_control_master_cancellable(
     {
         return Ok(Some(lease));
     }
-    let lease = ensure_control_master_entry(target, config_path.as_deref(), &socket, &cancelled)?;
+    let lease = ensure_control_master_entry(
+        target,
+        config_path.as_deref(),
+        &socket,
+        after_resume,
+        &cancelled,
+    )?;
     Ok(Some(lease))
 }
 
@@ -320,7 +328,7 @@ pub(in crate::connection) fn acquire_control_master_for_socket(
     socket: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<SshLease, String> {
-    ensure_control_master_entry(target, config_path, socket, cancelled)
+    ensure_control_master_entry(target, config_path, socket, false, cancelled)
 }
 
 fn master_entry(
@@ -348,12 +356,14 @@ fn ensure_control_master_entry(
     target: &str,
     config_path: Option<&str>,
     socket: &Path,
+    after_resume: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<SshLease, String> {
     crate::perf_log::record_remote_operation(
         crate::perf_log::RemoteOperation::ControlMasterEnsureAttempt,
     );
-    let result = ensure_control_master_entry_inner(target, config_path, socket, cancelled);
+    let result =
+        ensure_control_master_entry_inner(target, config_path, socket, after_resume, cancelled);
     if result.is_err() {
         crate::perf_log::record_remote_operation(
             crate::perf_log::RemoteOperation::ControlMasterFailure,
@@ -366,6 +376,7 @@ fn ensure_control_master_entry_inner(
     target: &str,
     config_path: Option<&str>,
     socket: &Path,
+    after_resume: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<SshLease, String> {
     validate_control_socket(socket)?;
@@ -391,7 +402,7 @@ fn ensure_control_master_entry_inner(
     // Only contenders for this exact socket wait here. The process-global map
     // lock has already been released, so a slow ProxyJump/authentication flow
     // for one profile cannot serialize another profile's subprocesses.
-    let outcome = match coordinate_master(&master_entry, target, config_path, socket, cancelled) {
+    let outcome = match coordinate_master(&master_entry, after_resume, cancelled) {
         Ok(outcome) => outcome,
         Err(error) => {
             release_control_master(&master_entry, transport_preferences().own_master_idle);
@@ -415,11 +426,12 @@ fn ensure_control_master_entry_inner(
 
 fn coordinate_master(
     master: &SshMaster,
-    target: &str,
-    config_path: Option<&str>,
-    socket: &Path,
+    after_resume: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<CoordinationOutcome, String> {
+    let target = &master.target;
+    let config_path = master.config_path.as_deref();
+    let socket = &master.socket;
     let control_cancelled = || cancelled() || master_is_closing(master);
     let outcome = coordinate_master_state(
         master,
@@ -459,7 +471,15 @@ fn coordinate_master(
             // applies.
             MasterProcess::External | MasterProcess::User => external_master_liveness(socket),
         },
-        || establish_control_master(target, config_path, socket, &control_cancelled),
+        || {
+            establish_control_master(
+                target,
+                config_path,
+                socket,
+                &control_cancelled,
+                after_resume,
+            )
+        },
     )?;
     if let Some(generation) = outcome.owned_generation {
         spawn_master_reaper(master.clone(), generation);
@@ -1001,14 +1021,27 @@ fn release_control_master(master: &SshMaster, idle_timeout: Duration) {
         });
 }
 
+fn master_command(config_path: Option<&str>, after_resume: bool) -> Command {
+    // The first SYN after wake can stall even after a fresh connection would
+    // succeed. The supervisor retries immediately, with the usual timeout.
+    let mut command = if after_resume {
+        super::ssh_with_connect_timeout(config_path, 4)
+    } else {
+        ssh_base(config_path)
+    };
+    apply_control_lane_options(&mut command);
+    command
+}
+
 fn establish_control_master(
     target: &str,
     config_path: Option<&str>,
     socket: &Path,
     cancelled: &dyn Fn() -> bool,
+    after_resume: bool,
 ) -> Result<(MasterProcess, bool), String> {
-    let mut command = ssh_base(config_path);
-    apply_control_lane_options(&mut command);
+    let started_at = Instant::now();
+    let mut command = master_command(config_path, after_resume);
     // `ControlPersist=no`, overriding any value in the user's ssh_config:
     // `ControlPersist` makes OpenSSH daemonize once the socket is up, so
     // the process spawned here exits immediately while the real master keeps
@@ -1059,6 +1092,7 @@ fn establish_control_master(
                         );
                         return Ok((
                             MasterProcess::Owned(OwnedMaster {
+                                started_at,
                                 child,
                                 socket_identity,
                             }),
@@ -1294,7 +1328,8 @@ fn close_master(master: &SshMaster) {
     }
 }
 
-/// Kills every master this process owns so the next lease opens a new one.
+/// Discard owned masters that predate the wake. A new connection opened
+/// while the probe was running has already replaced the sleeping one.
 ///
 /// After a suspend the master process is still running and still answers
 /// `-O check` — that is a local round trip to the socket — but the TCP
@@ -1304,7 +1339,7 @@ fn close_master(master: &SshMaster) {
 /// restart never shows: quitting kills the master. A resume that already
 /// found the link dead pays for the same fresh connection here instead.
 /// External masters belong to another process and are left alone.
-pub(crate) fn discard_owned_control_masters() {
+pub(crate) fn discard_owned_control_masters(resumed_at: Instant) {
     let masters: Vec<_> = ssh_masters()
         .lock()
         .unwrap()
@@ -1313,18 +1348,18 @@ pub(crate) fn discard_owned_control_masters() {
         .cloned()
         .collect();
     for master in masters {
-        discard_owned_master(&master);
+        discard_owned_master(&master, resumed_at);
     }
 }
 
-fn discard_owned_master(master: &SshMaster) {
+fn discard_owned_master(master: &SshMaster, resumed_at: Instant) {
     let mut state = master.coordination.state.lock().unwrap();
     if !matches!(
-        state.lifecycle,
+        &state.lifecycle,
         MasterLifecycle::Ready {
-            process: MasterProcess::Owned(_),
+            process: MasterProcess::Owned(owned),
             ..
-        }
+        } if owned.started_at < resumed_at
     ) {
         return;
     }
