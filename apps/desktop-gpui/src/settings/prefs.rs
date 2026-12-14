@@ -75,7 +75,6 @@ pub struct Prefs {
     pub explorer_show_ignored: bool,
 }
 
-
 /// A terminal size typed or stored, held to what Settings offers.
 pub fn clamped_terminal_font_size(value: f64) -> u8 {
     if !value.is_finite() {
@@ -176,7 +175,6 @@ impl Prefs {
             number_keys: shell.number_keys.unwrap_or_default(),
             explorer_root: shell.explorer_root.unwrap_or_default(),
             explorer_show_ignored: shell.explorer_show_ignored.unwrap_or(false),
-
         }
     }
 
@@ -308,7 +306,6 @@ mod tests {
                 number_keys: NumberKeys::Workspaces,
                 explorer_root: ExplorerRoot::Repository,
                 explorer_show_ignored: false,
-
             }
         );
     }
