@@ -158,6 +158,7 @@ fn owned_master_expires_after_the_zero_lease_warm_window() {
         state.leases = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -380,6 +381,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         let mut state = master.coordination.state.lock().unwrap();
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -387,16 +389,7 @@ fn shutdown_cancels_a_check_on_a_nonresponsive_control_socket() {
         };
     }
     let worker_master = master.clone();
-    let worker_socket = socket.clone();
-    let worker = thread::spawn(move || {
-        coordinate_master(
-            &worker_master,
-            "unresponsive-host",
-            None,
-            &worker_socket,
-            &|| false,
-        )
-    });
+    let worker = thread::spawn(move || coordinate_master(&worker_master, false, &|| false));
     accepted_receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
@@ -501,6 +494,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -515,7 +509,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let replacement_identity = validated_control_socket_identity(&socket).unwrap().unwrap();
 
-    let outcome = coordinate_master(&master, "replacement-host", None, &socket, &|| false).unwrap();
+    let outcome = coordinate_master(&master, false, &|| false).unwrap();
 
     assert!(outcome.direct);
     assert!(matches!(
@@ -537,7 +531,7 @@ fn replacement_inode_is_reclassified_external_and_bypassed() {
         &master,
         &|| false,
         |process, _| match process {
-            MasterProcess::External | MasterProcess::User => external_master_liveness(&socket),
+            MasterProcess::External => external_master_liveness(&socket),
             MasterProcess::Owned(_) => panic!("replacement must remain classified external"),
         },
         || {
@@ -568,6 +562,7 @@ fn finished_owned_master_is_reaped_and_forgotten() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -594,6 +589,7 @@ fn failed_owned_validation_terminates_child_and_removes_only_its_socket() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
@@ -628,6 +624,7 @@ fn reaper_waits_while_owned_master_validation_temporarily_moves_the_child() {
         state.generation = 1;
         state.lifecycle = MasterLifecycle::Ready {
             process: MasterProcess::Owned(OwnedMaster {
+                started_at: Instant::now(),
                 child,
                 socket_identity,
             }),
@@ -684,6 +681,7 @@ fn owned_shutdown_does_not_unlink_a_replacement_socket_inode() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity: owned_identity,
         }),
@@ -865,6 +863,7 @@ fn control_socket_rejects_regular_files_and_symlinks() {
 
 #[test]
 fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
+    let wake = Instant::now();
     let temporary = tempfile::tempdir().unwrap();
     let socket = temporary.path().join("discard-owned.sock");
     let _listener = UnixListener::bind(&socket).unwrap();
@@ -874,19 +873,38 @@ fn discarding_an_owned_master_kills_it_and_frees_the_socket_for_a_fresh_one() {
     let child = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
     master.coordination.state.lock().unwrap().lifecycle = MasterLifecycle::Ready {
         process: MasterProcess::Owned(OwnedMaster {
+            started_at: Instant::now(),
             child,
             socket_identity,
         }),
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, wake);
+    assert!(
+        socket.exists(),
+        "a new master opened during the probe must survive"
+    );
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,
         MasterLifecycle::Idle
     ));
     assert!(!socket.exists(), "discarded owned socket was not unlinked");
+}
+
+#[test]
+fn only_wake_master_establishment_uses_the_short_timeout() {
+    for (after_resume, expected) in [(true, "ConnectTimeout=4"), (false, "ConnectTimeout=10")] {
+        let command = master_command(None, after_resume);
+        let timeouts: Vec<_> = command
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("ConnectTimeout="))
+            .collect();
+        assert_eq!(timeouts, [expected]);
+    }
 }
 
 #[test]
@@ -901,7 +919,7 @@ fn discarding_leaves_an_external_master_alone() {
         needs_probe: false,
     };
 
-    discard_owned_master(&master);
+    discard_owned_master(&master, Instant::now() + Duration::from_secs(1));
 
     assert!(matches!(
         master.coordination.state.lock().unwrap().lifecycle,
@@ -911,309 +929,4 @@ fn discarding_leaves_an_external_master_alone() {
         }
     ));
     assert!(socket.exists());
-}
-
-#[test]
-fn repeated_establishment_failures_pause_the_next_attempt() {
-    let temporary = tempfile::tempdir().unwrap();
-    let master =
-        master_entry("breaker-host", None, &temporary.path().join("breaker.sock")).unwrap();
-    for attempt in 1..=BREAKER_FAILURE_THRESHOLD {
-        let error = coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || Err(format!("auth attempt {attempt} refused")),
-        )
-        .expect_err("a failed establishment must surface");
-        assert!(error.contains("refused"));
-    }
-    {
-        let state = master.coordination.state.lock().unwrap();
-        assert_eq!(state.establish_failures, BREAKER_FAILURE_THRESHOLD);
-        assert!(state.breaker_opened.is_some());
-    }
-    // With the breaker open the next acquire fails before authenticating: one
-    // more establishment against a Duo-protected host is one more push that
-    // nobody is coming to approve.
-    let error = coordinate_master_state(
-        &master,
-        &|| false,
-        |_, _| Ok(MasterLiveness::Live),
-        || panic!("an open breaker must not authenticate again"),
-    )
-    .expect_err("an open breaker must fast-fail");
-    assert!(error.contains("retries paused"), "{error}");
-}
-
-#[test]
-fn a_successful_establishment_resets_the_breaker() {
-    let temporary = tempfile::tempdir().unwrap();
-    let master = master_entry("reset-host", None, &temporary.path().join("reset.sock")).unwrap();
-    for _ in 0..2 {
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || Err("auth refused".to_owned()),
-        )
-        .expect_err("the failure must surface");
-    }
-    coordinate_master_state(
-        &master,
-        &|| false,
-        |_, _| Ok(MasterLiveness::Live),
-        || Ok((MasterProcess::External, false)),
-    )
-    .expect("the establishment may succeed again");
-    for _ in 0..2 {
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Replace),
-            || Err("auth refused".to_owned()),
-        )
-        .expect_err("the failure must surface");
-    }
-    let state = master.coordination.state.lock().unwrap();
-    assert_eq!(state.establish_failures, 2);
-    assert!(
-        state.breaker_opened.is_none(),
-        "only back-to-back failures may open the breaker"
-    );
-}
-
-#[test]
-fn a_cancelled_establishment_does_not_count_toward_the_breaker() {
-    let temporary = tempfile::tempdir().unwrap();
-    let master = master_entry(
-        "cancel-breaker-host",
-        None,
-        &temporary.path().join("cancel2.sock"),
-    )
-    .unwrap();
-    for _ in 0..BREAKER_FAILURE_THRESHOLD {
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || Err("SSH control operation cancelled".to_owned()),
-        )
-        .expect_err("the cancellation must surface");
-    }
-    let state = master.coordination.state.lock().unwrap();
-    assert_eq!(state.establish_failures, 0);
-    assert!(state.breaker_opened.is_none());
-}
-
-#[test]
-fn the_breaker_cooldown_doubles_and_caps_at_an_hour() {
-    assert!(breaker_remaining(&SshMasterState::default(), Instant::now()).is_none());
-    for (trips, minutes) in [(1u32, 10u64), (2, 20), (3, 40), (4, 60), (6, 60)] {
-        let opened = Instant::now();
-        let state = SshMasterState {
-            breaker_trips: trips,
-            breaker_opened: Some(opened),
-            ..Default::default()
-        };
-        let cap = minutes * 60;
-        let remaining = breaker_remaining(&state, Instant::now())
-            .unwrap_or_else(|| panic!("trip {trips} must leave a cooldown"));
-        assert!(
-            (cap - 1..=cap).contains(&remaining.as_secs()),
-            "trip {trips} left {}s, expected {cap}s",
-            remaining.as_secs()
-        );
-    }
-}
-
-#[test]
-fn generated_config_resolves_a_user_socket_only_with_masters_on() {
-    let socket = parse_configured_control_socket(
-        "hostname macinf\ncontrolmaster auto\ncontrolpath /home/u/.ssh/cm-u@macinf:22 /tmp/second.sock\n",
-    )
-    .expect("auto with a path resolves");
-    assert_eq!(socket, PathBuf::from("/home/u/.ssh/cm-u@macinf:22"));
-    assert!(
-        parse_configured_control_socket("controlmaster no\ncontrolpath /home/u/.ssh/cm\n")
-            .is_none(),
-        "masters off must borrow nothing"
-    );
-    assert!(
-        parse_configured_control_socket("controlmaster auto\ncontrolpath none\n").is_none(),
-        "an unexpanded none is no socket"
-    );
-    assert!(
-        parse_configured_control_socket("controlpath /home/u/.ssh/cm\ncontrolmaster yes\n")
-            .is_some(),
-        "directive order must not matter"
-    );
-}
-
-#[test]
-fn the_idle_override_stays_inside_sane_bounds() {
-    assert_eq!(parse_idle_timeout("900"), Some(Duration::from_secs(900)));
-    assert_eq!(
-        parse_idle_timeout(" 3600 "),
-        Some(Duration::from_secs(3_600))
-    );
-    assert_eq!(
-        parse_idle_timeout("0"),
-        None,
-        "a zero window spins the reaper"
-    );
-    assert_eq!(parse_idle_timeout("604801"), None, "a week is the cap");
-    assert_eq!(parse_idle_timeout("soon"), None);
-}
-
-/// End-to-end proof of the borrow path against a real Duo-protected host:
-/// run by hand with `cargo test -p desktop-core -- --ignored` while
-/// `ssh macinf` has a live control master. It must not authenticate: the
-/// probe and the borrowed command ride the user's own socket.
-#[test]
-#[ignore = "needs a live user control master for `macinf`"]
-fn borrows_a_live_user_master_over_the_real_socket() {
-    let own = std::env::temp_dir().join("muxflow-ignored-own.sock");
-    let lease = adopt_user_control_master("macinf", None, &own, &|| false)
-        .unwrap()
-        .expect("macinf has a user control master to borrow");
-    assert!(matches!(
-        lease.master.coordination.state.lock().unwrap().lifecycle,
-        MasterLifecycle::Ready {
-            process: MasterProcess::User,
-            ..
-        }
-    ));
-    let mut command = ssh_base(None);
-    lease.configure(&mut command, "macinf", None).unwrap();
-    command.arg("macinf").arg("echo borrowed");
-    let output = command.output().expect("the borrowed command runs");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "borrowed\n");
-}
-
-#[test]
-fn a_deliberate_reconnect_gets_one_attempt_past_the_breaker() {
-    let temporary = tempfile::tempdir().unwrap();
-    let master = master_entry("trial-host", None, &temporary.path().join("trial.sock")).unwrap();
-    for attempt in 1..=BREAKER_FAILURE_THRESHOLD {
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || Err(format!("auth attempt {attempt} refused")),
-        )
-        .expect_err("the failure must surface");
-    }
-    assert!(
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || panic!("the open breaker must not authenticate on its own")
-        )
-        .is_err_and(|error| error.contains("retries paused")),
-        "the cooldown holds against the automatic loop"
-    );
-    {
-        let mut state = master.coordination.state.lock().unwrap();
-        state.manual_trial = true;
-    }
-    // The click is the person saying the cause is fixed; one establishment
-    // proceeds, and it is the only one the click can buy.
-    coordinate_master_state(
-        &master,
-        &|| false,
-        |_, _| Ok(MasterLiveness::Live),
-        || Ok((MasterProcess::External, false)),
-    )
-    .expect("the manual attempt must reach authentication");
-    assert!(!master.coordination.state.lock().unwrap().manual_trial);
-}
-
-#[test]
-fn a_failed_manual_attempt_leaves_the_breaker_closed_for_the_next_one() {
-    let temporary = tempfile::tempdir().unwrap();
-    let master = master_entry("retry-host", None, &temporary.path().join("retry2.sock")).unwrap();
-    for _ in 0..BREAKER_FAILURE_THRESHOLD {
-        coordinate_master_state(
-            &master,
-            &|| false,
-            |_, _| Ok(MasterLiveness::Live),
-            || Err("auth refused".to_owned()),
-        )
-        .expect_err("the failure must surface");
-    }
-    {
-        let mut state = master.coordination.state.lock().unwrap();
-        state.manual_trial = true;
-    }
-    coordinate_master_state(
-        &master,
-        &|| false,
-        |_, _| Ok(MasterLiveness::Live),
-        || Err("auth still refused".to_owned()),
-    )
-    .expect_err("the manual attempt can fail like any other");
-    let state = master.coordination.state.lock().unwrap();
-    assert_eq!(
-        state.establish_failures,
-        BREAKER_FAILURE_THRESHOLD + 1,
-        "a failed manual attempt counts, so the next cooldown is longer"
-    );
-    assert!(state.breaker_opened.is_some());
-}
-
-#[test]
-fn granting_a_retrial_finds_the_master_by_target_and_config() {
-    let temporary = tempfile::tempdir().unwrap();
-    let socket = temporary.path().join("grant.sock");
-    let target = "grant-host.example";
-    // The entry exists once the bridge has contended for the socket; the
-    // lookup follows the target and config path, not the socket path, which
-    // the registry may have relocated for length.
-    master_entry(target, Some("/tmp/other-config"), &socket).unwrap();
-    grant_ssh_master_retrial(&ConnectionSpec::Ssh {
-        profile_id: "profile-1".into(),
-        target: target.into(),
-        config_path: Some("/tmp/other-config".into()),
-    });
-    let masters = ssh_masters().lock().unwrap();
-    let entry = masters
-        .masters
-        .values()
-        .find(|entry| entry.target == target)
-        .expect("the entry is registered");
-    assert!(entry.coordination.state.lock().unwrap().manual_trial);
-    drop(masters);
-    // A different config path is a different master and stays un-granted.
-    grant_ssh_master_retrial(&ConnectionSpec::Ssh {
-        profile_id: "profile-2".into(),
-        target: target.into(),
-        config_path: None,
-    });
-    let masters = ssh_masters().lock().unwrap();
-    let entry = masters
-        .masters
-        .values()
-        .find(|entry| entry.target == target)
-        .expect("the entry is registered");
-    assert!(entry.coordination.state.lock().unwrap().manual_trial);
-    assert_eq!(
-        entry.config_path.as_deref(),
-        Some("/tmp/other-config"),
-        "the grant must not create a second entry"
-    );
-    assert_eq!(
-        masters
-            .masters
-            .values()
-            .filter(|entry| entry.target == target)
-            .count(),
-        1
-    );
 }
