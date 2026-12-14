@@ -356,7 +356,9 @@ main() {
     fi
   fi
   version=${version#v}
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?(-ios(-internal)?)?$ ]] || fail "invalid version: '$version'"
+  # The fork's revision suffix (-N) is part of the tag grammar tag-info.sh
+  # defines, so pinned fork releases install here too.
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?(-rc\.[0-9]+)?(-ios(-internal)?)?$ ]] || fail "invalid version: '$version'"
 
   if $skill_only; then
     install_skill "$version" || fail "the Muxflow skill was not installed"
