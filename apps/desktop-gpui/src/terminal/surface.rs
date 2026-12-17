@@ -264,6 +264,7 @@ impl TerminalSurface {
     /// Follows the controller: the host, session and window on screen, and the
     /// panes in that window.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous_actual = self.actual;
         let controller = self.controller.read(cx);
         let active = controller.active_link().cloned();
         let link_entity = active
@@ -328,7 +329,12 @@ impl TerminalSurface {
         self.apply_panes(wanted, window, cx);
         self.forget_new_chats(&chat_panes, !unchanged_link, cx);
         self.keep_chats(cx);
-        if target_changed {
+        if target_changed || previous_actual != self.actual {
+            // A window tmux moved under this surface is a new fact like a moved
+            // box: recompute, and the drift-aware `evaluate` decides whether the
+            // identical request is now the repair. A surface whose size tmux
+            // already holds re-evaluates to nothing, so this costs no wire when
+            // nothing drifted.
             self.schedule_resize(cx);
         }
         cx.notify();

@@ -52,6 +52,9 @@ struct HostState {
     held: Vec<HeldAnswer>,
     /// The panes whose screens were asked for, in order.
     revealed: Vec<String>,
+    /// The client sizes the surface asked for, in order: `(columns, rows,
+    /// session_id, window_id)`.
+    resizes: Vec<(u16, u16, String, String)>,
 }
 
 /// An action's answer, and where to send it once the test lets it go.
@@ -143,11 +146,14 @@ impl TerminalBackend for FakeHost {
     fn resize_client(
         &self,
         _: String,
-        _: u16,
-        _: u16,
-        _: String,
-        _: String,
+        columns: u16,
+        rows: u16,
+        session_id: String,
+        window_id: String,
     ) -> BoxFuture<'static, Result<(), String>> {
+        self.state()
+            .resizes
+            .push((columns, rows, session_id, window_id));
         async { Ok(()) }.boxed()
     }
 
@@ -831,6 +837,54 @@ fn world_with_random() -> TmuxSnapshot {
         ..pane("%5", "@5", "$5", (0, 0, 80, 24))
     });
     world
+}
+
+#[gpui_kit::test]
+fn a_window_another_client_moved_is_sized_back_without_a_press(cx: &mut TestAppContext) {
+    use crate::terminal::client_size::CLIENT_RESIZE_DEBOUNCE;
+
+    let mut shell = shell(cx, json!([]), json!({}));
+    // The surface's answer for the window goes out once it is measured, and
+    // stays out until tmux holds it.
+    shell.settle();
+    shell
+        .visual
+        .executor()
+        .advance_clock(CLIENT_RESIZE_DEBOUNCE);
+    shell.settle();
+    let settled = shell.host.state().resizes.clone();
+    assert!(!settled.is_empty(), "the surface asks tmux for its size");
+    assert!(
+        settled.iter().all(|resize| *resize == settled[0]),
+        "one size, however many answers: {settled:?}"
+    );
+
+    // Another client attached to the session and moved the window: the next
+    // snapshot reports a grid no surface of this window computed. The repair
+    // needs no press, only the snapshot that witnesses the drift.
+    let mut drifted = world("@1");
+    for pane in &mut drifted.panes {
+        if pane.id == "%1" {
+            pane.width = 100;
+            pane.height = 30;
+        }
+    }
+    shell.publish_caught_up(&drifted);
+    shell
+        .visual
+        .executor()
+        .advance_clock(CLIENT_RESIZE_DEBOUNCE);
+    shell.settle();
+    let resizes = shell.host.state().resizes.clone();
+    assert!(
+        resizes.len() > settled.len(),
+        "the drifted window is sized back without a press: {resizes:?}"
+    );
+    assert_eq!(
+        resizes.last().unwrap(),
+        &settled[0],
+        "the repair carries the surface's own size, not the drifted one"
+    );
 }
 
 /// The active host's directory and agent command, as Settings sets them.

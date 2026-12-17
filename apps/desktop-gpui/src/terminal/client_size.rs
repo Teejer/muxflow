@@ -158,8 +158,17 @@ impl ClientResize {
         };
         // Every trigger recomputes; only a different answer reaches tmux. Three
         // identical `refresh-client -C` requests cost 15 topology events on a
-        // real link.
-        if self.last_requested.as_ref() == Some(&request) {
+        // real link. A repeated answer reaches tmux again once tmux no longer
+        // holds it, though: another client can move the window out from under
+        // this surface, and `actual`, the snapshot's own answer for this window,
+        // is the only witness of that. When it disagrees with the computed size
+        // the identical request is the repair, not a repetition. The take path
+        // has always consulted this fact; `evaluate` consulting it too is what
+        // lets coming back to a workspace or a tab heal the drift without a
+        // press. Once tmux holds the computed size again the dedupe resumes, so
+        // a satisfied surface costs nothing.
+        let drifted = context.actual.is_some_and(|actual| actual != size);
+        if self.last_requested.as_ref() == Some(&request) && !drifted {
             return ResizeOutcome::Nothing;
         }
         self.last_requested = Some(request.clone());
@@ -370,6 +379,34 @@ mod tests {
         assert!(matches!(
             resize.evaluate(&wider, now),
             ResizeOutcome::Send(request) if request.size.columns == 134
+        ));
+    }
+
+    #[test]
+    fn an_identical_request_is_the_repair_while_tmux_holds_another_size() {
+        // The drift a take has always known about: another client moved the
+        // window, the snapshot says so, and the surface re-asserts its own size
+        // without a press. Once tmux holds the computed size the dedupe resumes.
+        let mut resize = ClientResize::default();
+        let now = Instant::now();
+        assert!(matches!(
+            resize.evaluate(&context(), now),
+            ResizeOutcome::Send(_)
+        ));
+        let mut drifted = context();
+        drifted.actual = Some(grid(90, 30));
+        assert!(matches!(
+            resize.evaluate(&drifted, now),
+            ResizeOutcome::Send(request) if request.size == grid(121, 46)
+        ));
+        // The repair landed: the same request is redundant again.
+        let mut agreed = context();
+        agreed.actual = Some(grid(121, 46));
+        assert_eq!(resize.evaluate(&agreed, now), ResizeOutcome::Nothing);
+        // The window moved again: it goes out once more.
+        assert!(matches!(
+            resize.evaluate(&drifted, now),
+            ResizeOutcome::Send(_)
         ));
     }
 
