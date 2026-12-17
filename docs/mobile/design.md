@@ -311,8 +311,9 @@ export interface MuxflowSsh {
      response, which is what pressing Enter at a Duo push-mode prompt does in
      the OpenSSH client, and the real approval happens out of band in Duo
      Mobile. A host that expects a typed secret gets an empty one and
-     refuses, the same close as any rejected key. Failure → close with
-     reason `"authFailed"`. Tailscale check mode delivers its sign-in URL as
+     refuses. If authentication fails, close with `"noKey"` when the phone
+     has no key or `"authFailed"` when it has one. Tailscale check mode
+     delivers its sign-in URL as
      an auth banner and holds the login open until approved; v1 does not
      surface the banner.
   4. Opens a session, **does not** request a PTY, runs `exec(command)`.
@@ -322,7 +323,7 @@ export interface MuxflowSsh {
   6. On command exit or transport failure, emits `closed` with the exit code
      (127 means the helper is missing — §12 maps this to a user message)
      and a reason string from the set
-     `hostKeyNotTrusted | hostKeyMismatch | authFailed | connectFailed | exited | closedByClient | networkLost`.
+     `hostKeyNotTrusted | hostKeyMismatch | authFailed | noKey | connectFailed | exited | closedByClient | networkLost`.
 - `write` writes the bytes to the channel's stdin and flushes. The
   TypeScript side serialises writes (one in flight at a time, queued).
 - `close` closes stdin, then the channel, then the client. Idempotent.
@@ -417,7 +418,7 @@ not tapped Disconnect, reconnect at once the first time (n = 0), then wait
 `min(2^n, 30)` seconds (n = 1,2,…) before each next try. Reset n to 0 after
 a connection has been `connected` for 60 s.
 A handshake that gets no ServerHello or Subscribe response within 20 s is
-treated like `exited`. After any `closed` with reason `authFailed`,
+treated like `exited`. After any `closed` with reason `authFailed`, `noKey`,
 `hostKeyMismatch`, `hostKeyNotTrusted`, or exit code 127, go to `failed`
 and do not retry.
 
@@ -920,8 +921,8 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
   agent sits at the bottom of `Idle` whatever its retained lifecycle. A
   timer re-renders the list exactly when the next Recent row ages out
   (`useRecentIdleClock`, ported). Heading: a 12 dp state mark (red dot for
-  Blocked, the Working spinner in `--chrome-dim` — one dp larger, as the
-  row badge's spinner is — nothing for Recent/Idle)
+  Blocked, nothing for Working/Recent/Idle — every Working row already
+  spins)
   centred in a slot the width of the avatar column, so the label — 13 sp
   `--chrome-dim` 600 — aligns with the row titles, and the row count in mono
   `--chrome-dim` at the right edge, on the label's baseline. A heading
@@ -969,8 +970,7 @@ failed) which opens the Connection sheet (§9.8). Settings opens the phone's
     1.5 dp ring of `--chrome-bg` surrounds it; on `--chrome-raised` that
     ring is near-invisible, the overhang is what separates badge from mark):
     - `blocked` → 10 dp `--danger` dot
-    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation the
-      heading uses too): an SVG track of `--chrome-ink` at the desktop's
+    - `working` → 11 dp spinner (`ui/Spinner.tsx`, the one implementation): an SVG track of `--chrome-ink` at the desktop's
       35 %, 1.25/12 of the box wide, under a heavier arc of full ink — 1/6
       of the box wide, the desktop `.spinner`'s 1.5 px on 9 px — covering
       0.3 of a turn with round caps and resting at 12 o'clock, so a still
@@ -1629,6 +1629,7 @@ when an `ACTIVE_ROOT` event arrives for that pane.
 | --- | --- | --- |
 | Host unreachable | ssh `closed` reason `connectFailed` | strip: `"Couldn't reach {host}:{port}."`; auto-retry per §7.2 |
 | Auth rejected | `authFailed` | full-screen on `/home`: `"{host} rejected this phone's SSH login. Over Tailscale SSH, check the tailnet's SSH policy; otherwise add the key under Your SSH key to ~/.ssh/authorized_keys on the host."` button `"Your SSH key"` |
+| No SSH key on this phone | `noKey` | Full screen on `/home` with `"This phone has no SSH key. Tailscale SSH doesn't need one — check your tailnet's SSH policy. For direct SSH, generate a key and append the public key to ~/.ssh/authorized_keys on the host."` and a `"Your SSH key"` button |
 | Helper missing | `closed` with `exitCode === 127` | full-screen: `"muxflow-host isn't installed on this host. Install it from the Muxflow desktop app (Settings → Connection)."` |
 | Helper prints a usage error / other exit | `exitCode` non-zero, not 127 | strip with the first stderr line; retry per §7.2 |
 | Helper incompatible | §7.3 checks | full-screen with the §7.3 message; button `"Reconnect now"` |
