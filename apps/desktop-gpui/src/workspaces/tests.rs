@@ -840,7 +840,7 @@ fn world_with_random() -> TmuxSnapshot {
 }
 
 #[gpui_kit::test]
-fn a_window_another_client_moved_is_sized_back_without_a_press(cx: &mut TestAppContext) {
+fn a_window_another_client_moved_is_sized_back_on_the_return(cx: &mut TestAppContext) {
     use crate::terminal::client_size::CLIENT_RESIZE_DEBOUNCE;
 
     let mut shell = shell(cx, json!([]), json!({}));
@@ -860,8 +860,10 @@ fn a_window_another_client_moved_is_sized_back_without_a_press(cx: &mut TestAppC
     );
 
     // Another client attached to the session and moved the window: the next
-    // snapshot reports a grid no surface of this window computed. The repair
-    // needs no press, only the snapshot that witnesses the drift.
+    // snapshot reports a grid no surface of this window computed. The snapshot
+    // witnesses the drift, and the drift alone puts no request on the wire: two
+    // clients that each re-assert on seeing the other's size would resize the
+    // user's window for as long as both are attached.
     let mut drifted = world("@1");
     for pane in &mut drifted.panes {
         if pane.id == "%1" {
@@ -875,10 +877,27 @@ fn a_window_another_client_moved_is_sized_back_without_a_press(cx: &mut TestAppC
         .executor()
         .advance_clock(CLIENT_RESIZE_DEBOUNCE);
     shell.settle();
+    let quiet = shell.host.state().resizes.clone();
+    assert_eq!(
+        quiet.len(),
+        settled.len(),
+        "the witnessed drift alone costs no wire: {quiet:?}"
+    );
+
+    // Leaving and coming back is a new claim on the size, and the drift is
+    // then the repair: the surface asks for its own size again, carrying it,
+    // not the drifted one.
+    shell.publish_caught_up(&world("@2"));
+    shell.publish_caught_up(&drifted);
+    shell
+        .visual
+        .executor()
+        .advance_clock(CLIENT_RESIZE_DEBOUNCE);
+    shell.settle();
     let resizes = shell.host.state().resizes.clone();
     assert!(
-        resizes.len() > settled.len(),
-        "the drifted window is sized back without a press: {resizes:?}"
+        resizes.len() > quiet.len(),
+        "the drifted window is sized back on the return: {resizes:?}"
     );
     assert_eq!(
         resizes.last().unwrap(),
