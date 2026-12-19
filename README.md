@@ -18,6 +18,41 @@
 Agent notifications on desk and phone, voice replies, screenshot paste over
 SSH, multi-host, ports, files, and Git.
 
+## What this fork adds
+
+This is a fork of [gal064/muxflow](https://github.com/gal064/muxflow) that tracks
+upstream and currently carries these changes:
+
+- **AI assistant panel** (desktop): an AI tab in the right panel that talks to an
+  OpenAI-compatible endpoint configured in Settings > Assistant. Each workspace
+  tab keeps its own conversation, and you choose which sources the assistant may
+  see: Session, Files, Git, Ports and Automations. The assistant can read the
+  current pane and type commands or text into it with your approval. You see the
+  exact text before it lands, and submitting it is a separate decision.
+- **Chat and terminal switching**: supported agent panes can move between their
+  chat view and the agent's interactive terminal on desktop and Android. The
+  conversation, working directory and environment are carried across where the
+  host can recover them.
+- **Session and terminal fixes**: a new session with no explicit directory starts
+  at the host user's home. Terminal client sizing repairs drift when you return
+  to a window without making attached clients fight over the size.
+- **Android Duo push support**: Android SSH authentication answers
+  keyboard-interactive challenges with empty responses after public-key
+  authentication, allowing out-of-band Duo push approval. Typed second factors
+  are not supported.
+- **Fork-signed Android APK**: releases from this fork are signed with the fork's
+  release certificate, pinned in the tree. Such an APK cannot upgrade an
+  officially signed install in place; uninstall the official app first, which
+  clears app data.
+
+![Muxflow's AI assistant panel: the AI tab in the segment bar, the sources it may
+see, and a question answered in the panel](./docs/assets/fork-ai-panel.png)
+
+Fork release tags accept a numeric revision suffix such as `v0.1.56-1`. The Linux
+helper artifact tools also handle symlinked checkouts and reject empty digests.
+Fork builds live in [this repository's releases](https://github.com/Teejer/muxflow/releases);
+the apps' in-app update checks still point at upstream.
+
 ## Features
 
 <table>
