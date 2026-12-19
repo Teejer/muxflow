@@ -11,7 +11,11 @@ use desktop_core::app_state::{AgentSortMode, DockSide, PanelSurface, ShellPrefer
 use crate::theme::metrics::{PANEL_WIDTH, SIDEBAR_WIDTH};
 
 pub const SIDEBAR_MIN_WIDTH: f32 = SIDEBAR_WIDTH;
-pub const PANEL_MIN_WIDTH: f32 = 240.;
+/// The panel's narrowest. Wide enough for the segment bar's five labels —
+/// Files, Git, Ports, Automations and AI — at the default text scale, so the
+/// bar's own scroll is the fallback for crowded scales rather than the
+/// everyday state.
+pub const PANEL_MIN_WIDTH: f32 = 300.;
 pub const TERMINAL_MIN_WIDTH: f32 = 480.;
 pub const SIDEBAR_MAX_WINDOW_FRACTION: f32 = 1. / 3.;
 pub const PANEL_MAX_WINDOW_FRACTION: f32 = 1. / 2.;
@@ -27,7 +31,7 @@ pub const AGENTS_RATIO_MAX: f32 = 0.75;
 /// Panel surfaces that every build has, after which come enabled extensions.
 pub const BUILT_IN_SURFACES: [(&str, &str); 3] =
     [("files", "Files"), ("git", "Git"), ("ports", "Remote")];
-const EXTENSION_LABELS: [(&str, &str); 1] = [("automations", "Automations")];
+const EXTENSION_LABELS: [(&str, &str); 2] = [("automations", "Automations"), ("ai", "AI")];
 
 /// The chrome's preferences, in memory and on disk as part of [`ShellPreferences`].
 #[derive(Clone, Debug, PartialEq)]
