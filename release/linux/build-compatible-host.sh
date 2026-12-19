@@ -28,6 +28,12 @@ esac
 work_root=${ADE_WORK_ROOT:-"$repo_root/tmp/work"}
 mkdir -p "$work_root/cache/compatible-host" "$work_root/cache/cargo-home" "$(dirname "$output")"
 source_digest=$(node "$repo_root/release/helper-artifact.mjs" digest)
+# A helper-artifact CLI that no-ops prints nothing, and an empty digest would
+# quietly address every build into one shared artifacts/ entry. Refuse it here.
+[[ "$source_digest" =~ ^[a-f0-9]{64}$ ]] || {
+  echo "COMPATIBLE_HOST_BLOCKER: helper-artifact.mjs digest returned no digest" >&2
+  exit 69
+}
 # MUXFLOW_PERF_BUILD=1 compiles the switch-timing instrumentation into the
 # helper. It is part of the cache identity, not just the command line: a
 # measured and an unmeasured helper are different artifacts from identical

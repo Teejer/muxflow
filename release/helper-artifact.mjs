@@ -1,7 +1,7 @@
 // Identity of a compatible Linux helper, shared by its builder and the Linux packager.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,7 +43,16 @@ export function verify(binary, architecture, repo = root, perf) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves the module URL through symlinks; resolve() does not. On a
+// machine with a symlinked home (an ancestor of the checkout), comparing the
+// unresolved argv path silently fails the entry-point test and every command
+// no-ops with exit 0: digest prints empty, write writes nothing, verify
+// passes whatever is on disk. Compare realpaths.
+const invoked = (() => {
+  if (!process.argv[1]) return null;
+  try { return realpathSync(resolve(process.argv[1])); } catch { return null; }
+})();
+if (invoked === fileURLToPath(import.meta.url)) {
   const [command, binary, architecture, source] = process.argv.slice(2);
   try {
     if (command === 'digest') console.log(sourceDigest());
