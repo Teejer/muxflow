@@ -1,29 +1,23 @@
-## OpenCode chat on desktop and mobile
+## Voice messages arrive even if you leave the chat
 
-Start `opencode` in Chat mode to see replies as they stream in, send
-follow-ups while OpenCode is working, answer questions and approve or deny
-commands. Reopen the chat to pick up where you left off.
+Once you let go of the mic, your voice message now reaches the agent even if
+you go back, open another chat or switch apps while it is still being
+transcribed or sent. It waits for a lost connection to come back. If it can't
+be sent within 3 minutes, you are told, and the text is put in the chat's
+reply field. A message you are still holding is discarded when you leave, as
+before.
 
-If the host restarts while OpenCode is waiting for permission, the prompt
-may disappear. Stop the turn and try again.
+## Check for updates from Settings
 
-## Agents and History
-
-- When a snooze ends, the session appears under **Woke** at the top of
-  Agents. Open it to resume, or use the bell to snooze it again.
-- History keeps shell prompts out of session titles.
-- You can answer or skip a chat question from the command line with
-  `muxflow-host chat answer`.
+- On desktop, Settings → Connection shows the installed version and lets you
+  check for an update.
+- On your phone, the new Settings → About does the same. Android installs the
+  update; iOS opens TestFlight.
 
 ## Other fixes
 
-- Terminal backgrounds now fill the desktop pane to the edges.
-- Keeping a closed pane in tmux no longer disrupts discovery of other panes
-  or leaves the agent listed as running.
-- On your phone, SSH setup explains whether you need to create a key or
-  the host rejected an existing one.
-- Android switches back to media playback after recording with a Bluetooth
-  headset.
+- On your phone, relative links in a Markdown file (`./notes.md`) open the
+  linked file.
 
 ## Install
 
