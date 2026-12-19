@@ -63,6 +63,15 @@ enum ChatAction {
   CHAT_ACTION_SEND_NOW = 15;
   // Fetch the full bounded tool for a row that the user expanded or copied.
   CHAT_ACTION_GET_TOOL_DETAILS = 16;
+  // Ends the chat and starts the agent's own interactive program in its
+  // pane, resumed on the conversation: the pane becomes a terminal again
+  // and stops being a chat, while Chat mode leaves it alone until
+  // CHAT_ACTION_TO_CHAT or the pane closes.
+  CHAT_ACTION_TO_TERMINAL = 17;
+  // Starts the agent running in the terminal pane `pane_id` as a chat,
+  // resumed on the conversation its interactive session is on. Refused
+  // with `chat_agent_not_found` when the pane runs no agent a chat knows.
+  CHAT_ACTION_TO_CHAT = 18;
 }
 
 enum ChatPermissionMode {
