@@ -174,9 +174,17 @@ pub enum ShortcutDisposition {
     /// to macOS closes the only window, which quits mid-session.
     Swallow,
     /// A claimed chord left for the terminal: Linux Ctrl+C with nothing to copy
-    /// is the shell's interrupt. Acts like `Ignore`.
+    /// is the shell's interrupt, and Ctrl+W is a terminal editing key. Acts like
+    /// `Ignore`.
     Yield(CommandId),
     Run(CommandId),
+}
+
+/// The terminal state relevant to shortcut dispatch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TerminalShortcutContext {
+    pub has_selection: bool,
+    pub focused: bool,
 }
 
 /// `available` is the caller's answer for one command. `text_field` is a focused
@@ -188,7 +196,7 @@ pub fn shortcut_disposition(
     text_field: bool,
     platform: Platform,
     overrides: &ShortcutOverrides,
-    has_terminal_selection: bool,
+    terminal: TerminalShortcutContext,
     available: impl Fn(&CommandDefinition) -> bool,
 ) -> ShortcutDisposition {
     let Some(command) = command_for_shortcut(pressed, platform, overrides) else {
@@ -205,9 +213,16 @@ pub fn shortcut_disposition(
         };
     }
     if platform == Platform::Linux
+        && command.id == "window.close"
+        && pressed == "Ctrl+W"
+        && terminal.focused
+    {
+        return ShortcutDisposition::Yield(command.id);
+    }
+    if platform == Platform::Linux
         && command.id == "terminal.copy"
         && pressed == "Ctrl+C"
-        && !has_terminal_selection
+        && !terminal.has_selection
     {
         return ShortcutDisposition::Yield(command.id);
     }
@@ -344,9 +359,16 @@ mod tests {
             text_field,
             Platform::Mac,
             &ShortcutOverrides::new(),
-            true,
+            terminal(true, false),
             |_| available,
         )
+    }
+
+    fn terminal(has_selection: bool, focused: bool) -> TerminalShortcutContext {
+        TerminalShortcutContext {
+            has_selection,
+            focused,
+        }
     }
 
     /// The Linux defaults for the Ghostty fallbacks, from a real keystroke.
@@ -610,7 +632,7 @@ mod tests {
             true,
             Platform::Mac,
             &rebound,
-            true,
+            terminal(true, false),
             |_| true,
         );
         assert_eq!(disposition, ShortcutDisposition::Ignore);
@@ -641,7 +663,7 @@ mod tests {
             false,
             Platform::Linux,
             keymap,
-            selected,
+            terminal(selected, false),
             |_| true,
         )
     }
@@ -669,6 +691,55 @@ mod tests {
     }
 
     #[test]
+    fn linux_ctrl_w_yields_to_a_focused_terminal() {
+        let none = ShortcutOverrides::new();
+        let disposition = |terminal_focused, text_field| {
+            shortcut_disposition(
+                &pressed("ctrl-w"),
+                false,
+                text_field,
+                Platform::Linux,
+                &none,
+                terminal(false, terminal_focused),
+                |_| true,
+            )
+        };
+        assert_eq!(
+            disposition(true, false),
+            ShortcutDisposition::Yield("window.close")
+        );
+        assert_eq!(
+            disposition(false, false),
+            ShortcutDisposition::Run("window.close")
+        );
+        assert_eq!(disposition(true, true), ShortcutDisposition::Ignore);
+        assert_eq!(
+            shortcut_disposition(
+                &pressed("ctrl-shift-w"),
+                false,
+                false,
+                Platform::Linux,
+                &none,
+                terminal(false, true),
+                |_| true,
+            ),
+            ShortcutDisposition::Run("window.closeNonAgent")
+        );
+        assert_eq!(
+            shortcut_disposition(
+                &pressed("cmd-w"),
+                false,
+                false,
+                Platform::Mac,
+                &none,
+                terminal(false, true),
+                |_| true,
+            ),
+            ShortcutDisposition::Run("window.close")
+        );
+    }
+
+    #[test]
     fn a_focused_text_keeps_copy_over_a_terminal_selection_on_both_platforms() {
         for (platform, copy) in [(Platform::Mac, "cmd-c"), (Platform::Linux, "ctrl-c")] {
             let none = ShortcutOverrides::new();
@@ -679,7 +750,7 @@ mod tests {
                     text_field,
                     platform,
                     &none,
-                    true,
+                    terminal(true, false),
                     |_| true,
                 )
             };

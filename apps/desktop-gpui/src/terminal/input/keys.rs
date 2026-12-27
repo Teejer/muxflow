@@ -251,6 +251,7 @@ mod tests {
     fn control_chords_become_c0_controls() {
         assert_eq!(linux("ctrl-a"), bytes("\x01"));
         assert_eq!(linux("ctrl-c"), bytes("\x03"));
+        assert_eq!(linux("ctrl-w"), bytes("\x17"));
         assert_eq!(linux("ctrl-z"), bytes("\x1a"));
         assert_eq!(linux("ctrl-space"), bytes("\0"));
         assert_eq!(linux("ctrl-2"), bytes("\0"));
