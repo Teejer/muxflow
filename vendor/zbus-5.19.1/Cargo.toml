@@ -98,54 +98,6 @@ name = "zbus"
 path = "src/lib.rs"
 bench = false
 
-[[example]]
-name = "screen-brightness"
-path = "examples/screen-brightness.rs"
-required-features = ["blocking-api"]
-
-[[example]]
-name = "watch-systemd-jobs"
-path = "examples/watch-systemd-jobs.rs"
-
-[[test]]
-name = "basic"
-path = "tests/basic.rs"
-
-[[test]]
-name = "builder_message_stream"
-path = "tests/builder_message_stream.rs"
-
-[[test]]
-name = "connection_closed"
-path = "tests/connection_closed.rs"
-
-[[test]]
-name = "e2e"
-path = "tests/e2e.rs"
-
-[[test]]
-name = "issues"
-path = "tests/issues.rs"
-
-[[test]]
-name = "uncached_propert"
-path = "tests/uncached_propert.rs"
-
-[[test]]
-name = "unixexec"
-path = "tests/unixexec.rs"
-
-[[bench]]
-name = "benchmarks"
-path = "benches/benchmarks.rs"
-harness = false
-
-[[bench]]
-name = "concurrent_method_calls"
-path = "benches/concurrent_method_calls.rs"
-harness = false
-required-features = ["p2p"]
-
 [dependencies.async-broadcast]
 version = "0.7.0"
 
