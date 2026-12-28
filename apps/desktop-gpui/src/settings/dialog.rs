@@ -94,10 +94,11 @@ const TABS: [(Tab, &str); 9] = [
     (Tab::Accessibility, "Accessibility"),
 ];
 
-const THEMES: [(ThemePreference, &str); 3] = [
+const THEMES: [(ThemePreference, &str); 4] = [
     (ThemePreference::System, "System"),
     (ThemePreference::Light, "Light"),
     (ThemePreference::Dark, "Dark"),
+    (ThemePreference::Black, "Black"),
 ];
 
 const MARKDOWN_APPEARANCES: [(MarkdownAppearance, &str); 3] = [
