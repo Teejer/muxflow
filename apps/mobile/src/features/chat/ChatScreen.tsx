@@ -10,7 +10,7 @@ import { ChatConnection, ChatTurnState, type ChatCommand, type ChatItem, type Ch
 import { paneIsTerminal } from "../../navigation/paneRoute";
 import { toRouteParam } from "../../navigation/routeParams";
 import { toast } from "../../session/connectionManager";
-import { colors } from "../../ui/tokens";
+import { colors, themedStyles, useMobileTheme } from "../../ui/tokens";
 import { useSession } from "../../ui/hooks";
 import { useKeyboardPadding } from "../../ui/useKeyboardPadding";
 import { markState } from "../agents/agentListModel";
@@ -52,6 +52,7 @@ export interface ChatScreenProps {
 
 /** A chat pane on the phone (docs/design/chat-plan.md §5 F). */
 export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps) {
+  useMobileTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardPadding = useKeyboardPadding(paneId);
@@ -407,6 +408,6 @@ export function ChatScreen({ paneId, sessionId, startInVoice }: ChatScreenProps)
   );
 }
 
-const styles = StyleSheet.create({
+const styles = themedStyles(() => StyleSheet.create({
   root: { backgroundColor: colors.chromeBg, flex: 1 },
-});
+}));
