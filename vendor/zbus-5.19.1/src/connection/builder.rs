@@ -169,7 +169,7 @@ impl<'a> Builder<'a> {
     /// #
     /// # block_on(async {
     /// let addr = "unix:\
-    ///     path=/home/zeenix/.cache/ibus/dbus-ET0Xzrk9,\
+    ///     path=/home/user/.cache/ibus/dbus-ET0Xzrk9,\
     ///     guid=fdd08e811a6c7ebe1fef0d9e647230da";
     /// let conn = Builder::address(addr)?
     ///     .build()
