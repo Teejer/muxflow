@@ -12,7 +12,7 @@ members = [
   "crates/live-markdown",
 ]
 # Vendored crates keep their own upstream formatting and are not linted here.
-exclude = ["vendor/gpui-pre-macos", "vendor/gpui-pre-linux", "vendor/markdown", "vendor/multiversion-macros"]
+exclude = ["vendor/gpui-pre-macos", "vendor/gpui-pre-linux", "vendor/markdown", "vendor/multiversion-macros", "vendor/zbus-5.19.1"]
 resolver = "2"
 
 # GPUI's macOS backend at gpui-kit's pin (gpui-pre-macos 0.3.12) calls
@@ -28,8 +28,14 @@ resolver = "2"
 # multiversion-macros 0.8.1 (exr's dependency on x86) expands in a random order,
 # so two builds of the Linux package differ. Remove when a release fixes it.
 # See vendor/multiversion-macros/VENDORED.md.
+#
+# The RustSec database has not marked zbus 5.19.1 as patched yet, although its
+# changelog includes RUSTSEC-2026-0724. Keep the upstream release vendored so
+# cargo deny does not flag it. Remove when the advisory records the fix.
+# See vendor/zbus-5.19.1/VENDORED.md.
 [patch.crates-io]
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+zbus = { path = "vendor/zbus-5.19.1" }
 # Remove the unused KDE blur fallback and its non-permissive protocol bindings.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 markdown = { path = "vendor/markdown" }
