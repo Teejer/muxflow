@@ -28,7 +28,10 @@ use muxflow_gpui::{
     commands::{
         self, Commands,
         dialogs::{self, Confirmation, TextPromptRequest},
-        keymap::{ShortcutDisposition, ShortcutOverrides, shortcut_disposition, shortcut_for},
+        keymap::{
+            ShortcutDisposition, ShortcutOverrides, TerminalShortcutContext, shortcut_disposition,
+            shortcut_for,
+        },
         quick_open::{
             FileMatch, FileSearchResults, QuickOpenItem, QuickOpenSnapshot, QuickOpenSource,
             QuickOpenTab, QuickOpenWorkspace, quick_open_items,
@@ -1140,6 +1143,50 @@ impl gpui_kit::Render for EditorField {
     }
 }
 
+struct TerminalFocus {
+    focus: gpui_kit::FocusHandle,
+}
+
+impl gpui_kit::Render for TerminalFocus {
+    fn render(
+        &mut self,
+        _: &mut Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        div().key_context("Terminal").track_focus(&self.focus)
+    }
+}
+
+#[gpui_kit::test]
+fn linux_ctrl_w_is_left_to_a_focused_terminal(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let (_dir, _shell) = no_state(cx);
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let log = ran.clone();
+    cx.update(|cx| {
+        implement_all(log, cx);
+        fully_available_context(cx);
+    });
+    let handle = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            cx.new(|_| TerminalFocus { focus })
+        })
+        .unwrap()
+        .0
+    });
+    with_window(handle, cx, |_, _| {});
+    press(handle, "ctrl-w", cx);
+    assert!(ran.borrow().is_empty(), "{:?}", *ran.borrow());
+
+    with_window(handle, cx, |window, cx| window.blur(cx));
+    press(handle, "ctrl-w", cx);
+    assert_eq!(*ran.borrow(), ["window.close"]);
+}
+
 #[gpui_kit::test]
 fn an_editor_passes_on_app_chords_it_does_not_handle(cx: &mut TestAppContext) {
     let (_dir, _shell) = no_state(cx);
@@ -1239,7 +1286,10 @@ fn macos_cmd_c_copies_whatever_the_selection() {
                 false,
                 Platform::Mac,
                 &none,
-                selected,
+                TerminalShortcutContext {
+                    has_selection: selected,
+                    focused: false,
+                },
                 |_| true
             ),
             ShortcutDisposition::Run("terminal.copy"),

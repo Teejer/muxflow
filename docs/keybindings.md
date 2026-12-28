@@ -91,10 +91,12 @@ interrupt, so pressing Ctrl+C twice copies and then interrupts. A selection
 left by Find doesn't count. Ctrl+Shift+C and Ctrl+Shift+V always copy and
 paste.
 
-On Linux Muxflow takes several Ctrl keys that shells also use, including Ctrl+W
-(delete word), Ctrl+V (insert next key literally), Ctrl+B, Ctrl+K, Ctrl+L,
-Ctrl+P, Ctrl+N, Ctrl+T, Ctrl+F and Ctrl+[ (Escape). If you need one of them in
-the terminal, unbind or rebind the command in **Settings › Keyboard**.
+On Linux, Ctrl+W reaches a focused terminal instead of closing its tab, so bash
+can delete a word and nano can search. Elsewhere it closes the current tab.
+Muxflow takes several other Ctrl keys that shells also use, including Ctrl+V
+(insert next key literally), Ctrl+B, Ctrl+K, Ctrl+L, Ctrl+P, Ctrl+N, Ctrl+T,
+Ctrl+F and Ctrl+[ (Escape). If you need one of them in the terminal, unbind or
+rebind the command in **Settings › Keyboard**.
 
 On Omarchy, the system-wide Super+C and Super+V also copy and paste in Muxflow.
 

@@ -325,13 +325,20 @@ fn on_keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         && command_for_shortcut(&pressed, commands.platform, &commands.overrides)
             .is_some_and(|command| !command.native_fallback && field_yields(command, event, cx));
     let text_field = has_input && !field_yields;
+    let terminal_focused = event
+        .context_stack
+        .iter()
+        .any(|context| context.contains(crate::terminal::input::KEY_CONTEXT));
     let disposition = shortcut_disposition(
         &pressed,
         overlay_open,
         text_field,
         commands.platform,
         &commands.overrides,
-        commands.context.has_terminal_selection,
+        keymap::TerminalShortcutContext {
+            has_selection: commands.context.has_terminal_selection,
+            focused: terminal_focused,
+        },
         |command| commands.is_available(command),
     );
     if commands.platform == Platform::Linux {
