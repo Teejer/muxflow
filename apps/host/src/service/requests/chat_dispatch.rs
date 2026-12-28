@@ -172,15 +172,17 @@ async fn answer(
                 v1::ChatAction::SideFork,
                 v1::ChatAction::SetMode,
                 v1::ChatAction::End,
+                v1::ChatAction::ToTerminal,
+                v1::ChatAction::ToChat,
             ]
             .iter()
             .any(|action| chat.action == i32::from(*action));
             match attached {
                 // A fork reads the agent's record, runs tmux and reads the
-                // agent's process, an end waits for the agent to go, and a
-                // change of mode is synced to disk:
-                // off the runtime's workers, as an agent operation is, so a
-                // stalled disk parks only the blocking pool.
+                // agent's process, an end waits for the agent to go, a pane
+                // swap inspects and restarts it, and a change of mode is synced
+                // to disk: off the runtime's workers, as an agent operation is,
+                // so a stalled disk parks only the blocking pool.
                 Ok(attached) if blocks => {
                     let baseline = Arc::clone(topology_baseline);
                     tokio::task::spawn_blocking(move || {
@@ -710,11 +712,11 @@ mod tests {
         assert!(seen.lock().unwrap().is_some(), "nothing was opened");
     }
 
-    /// An end or a fork can take seconds, and what the connection sends after
-    /// one is answered meanwhile. Here each waits on the connection's
+    /// An end, a fork, or a pane swap can take seconds, and what the connection
+    /// sends after one is answered meanwhile. Here each waits on the connection's
     /// topology, which is held, as an end waits for its agent to go.
     #[tokio::test]
-    async fn what_follows_a_slow_end_or_fork_is_answered_before_it() {
+    async fn what_follows_a_slow_chat_action_is_answered_before_it() {
         const SERVER: &str = "dispatch-test-beside-server";
         const PANE: &str = "%9141";
         let seen = Arc::new(Mutex::new(baseline(SERVER, &[PANE])));
@@ -745,6 +747,8 @@ mod tests {
             (1, request(Action::End, SERVER, "%9142")),
             (2, fork),
             (3, request(Action::SideFork, SERVER, PANE)),
+            (6, request(Action::ToTerminal, SERVER, PANE)),
+            (7, request(Action::ToChat, SERVER, PANE)),
             (5, request(Action::Rewind, SERVER, PANE)),
             // Refused before anything the ones above wait on.
             (4, request(Action::Interrupt, SERVER, "")),
@@ -778,16 +782,19 @@ mod tests {
             }
         }
         assert_eq!(answered(&mut control_rx).await, (4, false));
-        assert_eq!(pending.lock().unwrap().len(), 4);
+        assert_eq!(pending.lock().unwrap().len(), 6);
 
         release.send(()).unwrap();
         holder.join().unwrap();
         let mut rest = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             rest.push(answered(&mut control_rx).await);
         }
         rest.retain(|(id, _)| *id != 1);
-        assert_eq!(rest, [(2, false), (3, false), (5, false)]);
+        assert_eq!(
+            rest,
+            [(2, false), (3, false), (6, false), (7, false), (5, false)]
+        );
         tokio::task::yield_now().await;
         assert!(pending.lock().unwrap().is_empty());
     }
