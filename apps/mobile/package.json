@@ -1,6 +1,6 @@
 {
   "name": "@muxflow/mobile",
-  "version": "0.1.56",
+  "version": "0.1.58",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -45,6 +45,7 @@
     "expo-splash-screen": "58.0.14",
     "expo-status-bar": "58.0.5",
     "expo-system-ui": "58.0.7",
+    "fflate": "0.8.4",
     "marked": "18.2.1",
     "react": "19.3.0",
     "react-native": "0.88.1",
