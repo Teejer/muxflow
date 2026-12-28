@@ -29,10 +29,10 @@ resolver = "2"
 # so two builds of the Linux package differ. Remove when a release fixes it.
 # See vendor/multiversion-macros/VENDORED.md.
 #
-# The RustSec database has not marked zbus 5.19.1 as patched yet, although its
-# changelog includes RUSTSEC-2026-0724. Keep the upstream release vendored so
-# cargo deny does not flag it. Remove when the advisory records the fix.
-# See vendor/zbus-5.19.1/VENDORED.md.
+# The local RustSec database still lists zbus 5.19.1 as affected, although the
+# upstream advisory now records the fix. Keep the upstream release vendored so
+# the local cargo deny check does not flag it. Remove when local and CI advisory
+# databases record the fix. See vendor/zbus-5.19.1/VENDORED.md.
 [patch.crates-io]
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 zbus = { path = "vendor/zbus-5.19.1" }
