@@ -1,7 +1,7 @@
-# Codex, Claude Code, pi and OpenCode hooks
+# Codex, Claude Code, pi, OpenCode and Freehand hooks
 
-Codex, Claude Code, pi and OpenCode are the agent adapters. The app can launch them or
-detect manually started processes.
+Codex, Claude Code, pi, OpenCode and Freehand are the agent adapters. The app
+can launch them or detect manually started processes.
 
 **Hooks are the primary source of lifecycle state.** For Codex, the daemon also
 watches each active child's exact turn in the transcript identified by that
@@ -68,7 +68,7 @@ The same installer is reachable without a UI, which is how it is exercised
 against a copy of a real configuration:
 
 ```
-muxflow-host hook status    [--adapter codex|claude-code|pi|opencode] [--home DIR] [--settings-path FILE]
+muxflow-host hook status    [--adapter codex|claude-code|pi|opencode|freehand] [--home DIR] [--settings-path FILE]
 muxflow-host hook install   [--adapter …] [--home …] [--settings-path …] [--yes]
 muxflow-host hook uninstall [--adapter …] [--home …] [--settings-path …] [--yes]
 ```
@@ -187,6 +187,36 @@ action), so branch uses `opencode mini --session <id> --fork`, OpenCode's
 minimal interface. `mini` loads no TUI plugins, so a branched session's state is
 not reported.
 
+## Freehand
+
+Freehand keeps its lifecycle hooks in the `hooks` key of
+`~/.freehand/config.json` (or `$FREEHAND_HOME/config.json`), in its own flat
+shape: one `{"command": ..., "timeout_s": ...}` object per event, not the
+nested `{hooks: [...]}` groups Claude Code and Codex merge. The installer
+merges its entries into that key alongside the user's own and never replaces
+the file; each entry it owns carries `--managed-owner muxflow` in its command,
+and uninstall removes only those. Freehand fires the hooks from both the
+interactive TUI and `freehand acp`, so a chat pane reports through them too.
+
+| Freehand event | State |
+| --- | --- |
+| `on_session_start` | Idle |
+| `post_bash` | Working |
+| `post_turn` | Idle |
+| `on_session_end` | Idle |
+
+Freehand has no turn-start hook and no permission prompts: its bash tool runs
+with the user's permissions and nothing asks first, so it never reports
+Blocked. A turn that runs no command stays Idle the whole way through, and
+only `post_bash` marks a turn Working; a `post_bash` during a turn that is
+already Working is another Working pulse, and `post_turn` ends it. Freehand
+also offers `pre_bash`, which is blocking (a non-zero exit refuses the command
+and returns the refusal to the model); the app leaves it out so a Muxflow hook
+never adds latency to the model's commands. The hook payload names the session
+under `session`, not `session_id`, and carries no prompt text or command
+output. Resume uses `freehand --resume ID`, and branch uses
+`freehand --resume ID --fork`, which goes on in a copy Freehand names itself.
+
 ## Events taken, and the gaps
 
 Claude Code: `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
@@ -204,6 +234,14 @@ positive cache; on a cache miss it re-reads the request's turn context rather
 than caching a negative result. A permission request still unclassified after
 that check and `PreToolUse(request_user_input)` are the observed blocked
 signals. Recorded rather than faked.
+
+Freehand: `on_session_start`, `post_bash`, `post_turn`,
+`on_session_end`. It has no turn-start hook, so a turn that runs no command is
+indistinguishable from idle until its first command; it has no permission
+prompts and no failure event, so a turn that ends in failure is
+indistinguishable from one that succeeds. Its `pre_bash` is offered but not
+installed: it is blocking, and a Muxflow hook must not add latency to the
+model's commands.
 
 One Codex TUI may run more than one logical thread while all of their hook
 processes inherit the same `TMUX_PANE`. Pane ownership therefore does not

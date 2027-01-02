@@ -4,6 +4,7 @@ use tmux_agent_protocol::v1;
 
 use crate::service::topology::agent_title_suffix;
 
+mod freehand;
 mod opencode;
 mod pi;
 
@@ -57,6 +58,18 @@ pub(crate) struct LaunchSpec {
     pub(crate) arguments: Vec<String>,
 }
 
+/// How an adapter's managed hook entries are shaped inside the `hooks` object of
+/// its JSON configuration. Claude Code and Codex use nested groups: each event
+/// is an array of groups, each group holding a `hooks` array of
+/// `{type, command, timeout}` commands. Freehand uses flat commands: each event
+/// is a direct array of `{command, timeout_s}` objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HookEntryShape {
+    #[default]
+    NestedGroups,
+    FlatCommands,
+}
+
 /// The display name for a copy of the conversation named `source`. A name that
 /// is already a fork is not marked twice, and leading dashes are dropped so a
 /// terminal title can never be read as a command-line flag.
@@ -84,6 +97,12 @@ pub(crate) trait AgentAdapter: Send + Sync {
     /// Vendor-specific wall-clock allowance written into the managed entry.
     fn hook_timeout_seconds(&self, _event: &str) -> u64 {
         5
+    }
+    /// The shape of this adapter's managed hook entries within the `hooks` object
+    /// of its JSON configuration. Defaults to the nested-groups shape Claude Code
+    /// and Codex use; Freehand overrides to flat commands.
+    fn hook_entry_shape(&self) -> HookEntryShape {
+        HookEntryShape::NestedGroups
     }
     fn hook_trust_guidance(&self) -> &'static str;
     fn identifies_process(&self, command: &str) -> bool;
@@ -429,11 +448,13 @@ pub(crate) fn adapter(kind: v1::AgentAdapterKind) -> Option<&'static dyn AgentAd
     static CLAUDE: ClaudeCodeAdapter = ClaudeCodeAdapter;
     static PI: pi::PiAdapter = pi::PiAdapter;
     static OPENCODE: opencode::OpenCodeAdapter = opencode::OpenCodeAdapter;
+    static FREEHAND: freehand::FreehandAdapter = freehand::FreehandAdapter;
     [
         &CODEX as &dyn AgentAdapter,
         &CLAUDE as &dyn AgentAdapter,
         &PI as &dyn AgentAdapter,
         &OPENCODE as &dyn AgentAdapter,
+        &FREEHAND as &dyn AgentAdapter,
     ]
     .into_iter()
     .find(|adapter| adapter.legacy_kind() == kind)
@@ -445,6 +466,7 @@ pub(crate) fn all() -> impl Iterator<Item = &'static dyn AgentAdapter> {
         v1::AgentAdapterKind::ClaudeCode,
         v1::AgentAdapterKind::Pi,
         v1::AgentAdapterKind::Opencode,
+        v1::AgentAdapterKind::Freehand,
     ]
     .into_iter()
     .filter_map(adapter)
@@ -689,6 +711,7 @@ mod tests {
                 v1::AgentHookWiring::NotWired,
                 v1::AgentHookWiring::Absent,
                 v1::AgentHookWiring::Absent,
+                v1::AgentHookWiring::Absent,
             ])
             .map(|(adapter, state)| {
                 (
@@ -703,7 +726,7 @@ mod tests {
             })
             .collect();
         let descriptors = descriptors(home, &observed);
-        assert_eq!(descriptors.len(), 4);
+        assert_eq!(descriptors.len(), 5);
         let codex = adapter(v1::AgentAdapterKind::Codex).unwrap();
         assert_eq!(codex.hook_path(home), home.join(".codex/hooks.json"));
         assert_eq!(codex.hook_events().len(), 10);
@@ -759,6 +782,7 @@ mod tests {
                 ("claude-code", v1::AgentHookWiring::NotWired as i32, true),
                 ("pi", v1::AgentHookWiring::Absent as i32, false),
                 ("opencode", v1::AgentHookWiring::Absent as i32, false),
+                ("freehand", v1::AgentHookWiring::Absent as i32, false),
             ]
         );
         let pi = adapter(v1::AgentAdapterKind::Pi).unwrap();
@@ -775,6 +799,15 @@ mod tests {
         );
         assert_eq!(opencode.hook_events().len(), 7);
         assert_eq!(opencode.descriptor(home, &observed[3].1).id, "opencode");
+        let freehand = adapter(v1::AgentAdapterKind::Freehand).unwrap();
+        assert_eq!(freehand.hook_path(home), home.join(".freehand/config.json"));
+        assert_eq!(freehand.hook_events().len(), 4);
+        assert_eq!(freehand.descriptor(home, &observed[4].1).id, "freehand");
+        // Freehand merges into its whole config file in its own flat shape.
+        assert_eq!(
+            freehand.hook_entry_shape(),
+            super::HookEntryShape::FlatCommands
+        );
         // OpenCode is owned as a whole plugin directory, not a single config file:
         // the singular managed_file is the trait default (None) and the plural,
         // directory-shaped managed_files is what the installer acts on.
