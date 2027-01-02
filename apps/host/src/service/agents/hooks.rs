@@ -939,12 +939,15 @@ fn add_managed(value: &mut Value, adapter: &dyn adapters::AgentAdapter, helper_p
         let groups = hooks
             .entry((*event).to_owned())
             .or_insert_with(|| Value::Array(Vec::new()));
-        groups
-            .as_array_mut()
-            .expect("review validated event array")
-            .push(serde_json::json!({
+        let groups = groups.as_array_mut().expect("review validated event array");
+        match adapter.hook_entry_shape() {
+            adapters::HookEntryShape::NestedGroups => groups.push(serde_json::json!({
                 "hooks": [{"type": "command", "command": command, "timeout": timeout}]
-            }));
+            })),
+            adapters::HookEntryShape::FlatCommands => groups.push(serde_json::json!({
+                "command": command, "timeout_s": timeout
+            })),
+        }
     }
 }
 
@@ -952,53 +955,83 @@ fn remove_managed(value: &mut Value, adapter: &dyn adapters::AgentAdapter) {
     let Some(hooks) = value.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
-    for groups in hooks.values_mut().filter_map(Value::as_array_mut) {
-        for group in groups.iter_mut() {
-            let Some(commands) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
-                continue;
-            };
-            commands.retain(|command| {
-                !command
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|command| is_owned_command(command, adapter))
-            });
+    match adapter.hook_entry_shape() {
+        adapters::HookEntryShape::NestedGroups => {
+            for groups in hooks.values_mut().filter_map(Value::as_array_mut) {
+                for group in groups.iter_mut() {
+                    let Some(commands) = group.get_mut("hooks").and_then(Value::as_array_mut)
+                    else {
+                        continue;
+                    };
+                    commands.retain(|command| {
+                        !command
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .is_some_and(|command| is_owned_command(command, adapter))
+                    });
+                }
+                groups.retain(|group| {
+                    group
+                        .get("hooks")
+                        .and_then(Value::as_array)
+                        .is_none_or(|commands| !commands.is_empty())
+                });
+            }
+            hooks.retain(|_, groups| !groups.as_array().is_some_and(Vec::is_empty));
         }
-        groups.retain(|group| {
-            group
-                .get("hooks")
-                .and_then(Value::as_array)
-                .is_none_or(|commands| !commands.is_empty())
-        });
+        adapters::HookEntryShape::FlatCommands => {
+            for entries in hooks.values_mut().filter_map(Value::as_array_mut) {
+                entries.retain(|entry| {
+                    !entry
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| is_owned_command(command, adapter))
+                });
+            }
+            hooks.retain(|_, entries| !entries.as_array().is_some_and(Vec::is_empty));
+        }
     }
-    hooks.retain(|_, groups| !groups.as_array().is_some_and(Vec::is_empty));
     if hooks.is_empty() {
         value.as_object_mut().unwrap().remove("hooks");
     }
 }
 
 fn managed_entry_count(value: &Value, adapter: &dyn adapters::AgentAdapter) -> usize {
-    value
-        .get("hooks")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|hooks| hooks.values())
-        .filter_map(Value::as_array)
-        .flatten()
-        .flat_map(|group| {
-            group
-                .get("hooks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        })
-        .filter(|command| {
-            command
-                .get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|command| is_owned_command(command, adapter))
-        })
-        .count()
+    let Some(hooks) = value.get("hooks").and_then(Value::as_object) else {
+        return 0;
+    };
+    let owned = |command: &str| is_owned_command(command, adapter);
+    match adapter.hook_entry_shape() {
+        adapters::HookEntryShape::NestedGroups => hooks
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .flat_map(|group| {
+                group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(|command| {
+                command
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(&owned)
+            })
+            .count(),
+        adapters::HookEntryShape::FlatCommands => hooks
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(&owned)
+            })
+            .count(),
+    }
 }
 
 fn managed_entries_are_current(
@@ -1012,24 +1045,35 @@ fn managed_entries_are_current(
     let expected = adapter.hook_command(helper_path);
     managed_entry_count(value, adapter) == adapter.hook_events().len()
         && adapter.hook_events().iter().all(|event| {
-            hooks
-                .get(*event)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .flat_map(|group| {
-                    group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                })
-                .any(|command| {
-                    command.get("type").and_then(Value::as_str) == Some("command")
-                        && command.get("command").and_then(Value::as_str) == Some(expected.as_str())
-                        && command.get("timeout").and_then(Value::as_u64)
+            let entries = || {
+                hooks
+                    .get(*event)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            };
+            match adapter.hook_entry_shape() {
+                adapters::HookEntryShape::NestedGroups => entries()
+                    .flat_map(|group| {
+                        group
+                            .get("hooks")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .any(|command| {
+                        command.get("type").and_then(Value::as_str) == Some("command")
+                            && command.get("command").and_then(Value::as_str)
+                                == Some(expected.as_str())
+                            && command.get("timeout").and_then(Value::as_u64)
+                                == Some(adapter.hook_timeout_seconds(event))
+                    }),
+                adapters::HookEntryShape::FlatCommands => entries().any(|entry| {
+                    entry.get("command").and_then(Value::as_str) == Some(expected.as_str())
+                        && entry.get("timeout_s").and_then(Value::as_u64)
                             == Some(adapter.hook_timeout_seconds(event))
-                })
+                }),
+            }
         })
 }
 
@@ -1062,23 +1106,35 @@ fn ensure_no_future_managed(
     value: &Value,
     adapter: &dyn adapters::AgentAdapter,
 ) -> anyhow::Result<()> {
-    let future = value
-        .get("hooks")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|hooks| hooks.values())
-        .filter_map(Value::as_array)
-        .flatten()
-        .flat_map(|group| {
-            group
-                .get("hooks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        })
-        .filter_map(|command| command.get("command").and_then(Value::as_str))
-        .filter_map(|command| managed_command_version(command, adapter))
-        .any(|version| version > adapters::MANAGED_VERSION);
+    let Some(hooks) = value.get("hooks").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let is_future = |command: &Value| {
+        command
+            .get("command")
+            .and_then(Value::as_str)
+            .and_then(|command| managed_command_version(command, adapter))
+            .is_some_and(|version| version > adapters::MANAGED_VERSION)
+    };
+    let future = match adapter.hook_entry_shape() {
+        adapters::HookEntryShape::NestedGroups => hooks
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .flat_map(|group| {
+                group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .any(is_future),
+        adapters::HookEntryShape::FlatCommands => hooks
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(is_future),
+    };
     if future {
         bail!("hook configuration is owned by a newer muxflow version");
     }
@@ -1402,6 +1458,106 @@ mod tests {
         let removed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(managed_entry_count(&removed, adapter), 0);
         assert!(removed.to_string().contains("keep-me"));
+        assert_eq!(fs::read(backup_path(&path)).unwrap(), original);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn freehand_installs_flat_commands_alongside_the_users_own_hooks() {
+        let home = std::env::current_dir()
+            .unwrap()
+            .join("tmp")
+            .join(format!("freehand-hooks-{}", uuid::Uuid::new_v4()));
+        let path = home.join(".freehand/config.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Freehand's own shape: flat `{command, timeout_s}` entries, and a
+        // user's pre_bash guard and post_bash logger the installer must not
+        // touch. pre_bash is blocking, so the app never installs it.
+        let original = br#"{"model":"gpt-x","hooks":{"pre_bash":[{"command":"~/.freehand/hooks/check.sh","timeout_s":10}],"post_bash":[{"command":"~/.freehand/hooks/log.sh"}]}}"#;
+        fs::write(&path, original).unwrap();
+        let manager = HookManager::for_home(&home);
+        let review = manager
+            .review(
+                v1::AgentAdapterKind::Freehand,
+                v1::HookManagementAction::Install,
+            )
+            .unwrap();
+        assert_eq!(
+            review.proposed_events,
+            adapter_events(v1::AgentAdapterKind::Freehand)
+        );
+        assert!(
+            !review
+                .proposed_events
+                .iter()
+                .any(|event| event == "pre_bash")
+        );
+        manager
+            .apply(
+                v1::AgentAdapterKind::Freehand,
+                v1::HookManagementAction::Install,
+                &review.confirmation_token,
+            )
+            .unwrap();
+        let installed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let adapter = adapters::adapter(v1::AgentAdapterKind::Freehand).unwrap();
+        assert_eq!(installed["model"], "gpt-x");
+        assert_eq!(
+            managed_entry_count(&installed, adapter),
+            adapter.hook_events().len()
+        );
+        // Flat entries: the command and the timeout sit on the entry itself,
+        // appended after the user's own.
+        assert_eq!(installed["hooks"]["post_bash"][1]["timeout_s"], 5);
+        assert!(
+            installed["hooks"]["post_bash"][1]["command"]
+                .as_str()
+                .unwrap()
+                .contains("--adapter freehand")
+        );
+        assert_eq!(
+            installed["hooks"]["pre_bash"][0]["command"],
+            "~/.freehand/hooks/check.sh"
+        );
+        assert_eq!(
+            installed["hooks"]["post_bash"][0]["command"],
+            "~/.freehand/hooks/log.sh"
+        );
+        assert!(managed_entries_are_current(
+            &installed,
+            adapter,
+            Path::new("/opt/muxflow/bin/muxflow-host")
+        ));
+        let repeated = manager
+            .review(
+                v1::AgentAdapterKind::Freehand,
+                v1::HookManagementAction::Install,
+            )
+            .unwrap();
+        assert!(repeated.already_current);
+        let uninstall = manager
+            .review(
+                v1::AgentAdapterKind::Freehand,
+                v1::HookManagementAction::Uninstall,
+            )
+            .unwrap();
+        manager
+            .apply(
+                v1::AgentAdapterKind::Freehand,
+                v1::HookManagementAction::Uninstall,
+                &uninstall.confirmation_token,
+            )
+            .unwrap();
+        let removed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(managed_entry_count(&removed, adapter), 0);
+        assert_eq!(
+            removed["hooks"]["pre_bash"][0]["command"],
+            "~/.freehand/hooks/check.sh"
+        );
+        assert_eq!(
+            removed["hooks"]["post_bash"][0]["command"],
+            "~/.freehand/hooks/log.sh"
+        );
         assert_eq!(fs::read(backup_path(&path)).unwrap(), original);
         fs::remove_dir_all(home).unwrap();
     }
